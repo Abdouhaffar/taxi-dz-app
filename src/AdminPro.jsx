@@ -3,7 +3,7 @@
 import { WILAYA_LIST } from "./Wilayas";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { GoogleMap, useJsApiLoader, Marker, InfoWindow } from "@react-google-maps/api";
-import { doc, updateDoc, setDoc, deleteDoc, addDoc, collection, Timestamp, serverTimestamp, onSnapshot, arrayUnion, increment, query, where, getCountFromServer } from "firebase/firestore";
+import { doc, updateDoc, setDoc, deleteDoc, addDoc, collection, Timestamp, serverTimestamp, onSnapshot, arrayUnion, increment, query, where, getCountFromServer, getDoc, getDocs, limit } from "firebase/firestore";
 
 // ===== الثيم =====
 export const T = {
@@ -618,18 +618,47 @@ export function SafetyPanel({ sos, db, isMobile }) {
 // ================================================================
 // بحث شامل
 // ================================================================
-export function GlobalSearch({ drivers, passengers, bookings, onNav }) {
+// ===== بحث مباشر في قاعدة البيانات (لا يقرأ القائمة كلها): هاتف بالضبط / معرّف الحساب / بداية الاسم =====
+function mergeById(a, b) { const m = new Map(); [...a, ...b].forEach((x) => m.set(x.id, x)); return [...m.values()]; }
+export async function searchUsersRemote(db, col, term) {
+  const t = String(term || "").trim();
+  if (t.length < 3) return [];
+  const out = new Map();
+  const jobs = [];
+  const digits = t.replace(/\D/g, "");
+  if (digits.length >= 8) {
+    const nine = digits.slice(-9);
+    ["+213" + nine, "0" + nine, nine].forEach((v) => jobs.push(getDocs(query(collection(db, col), where("phone", "==", v), limit(5)))));
+  }
+  if (/^[A-Za-z0-9]{20,}$/.test(t)) jobs.push(getDoc(doc(db, col, t)).then((x) => ({ docs: x.exists() ? [x] : [] })));
+  jobs.push(getDocs(query(collection(db, col), where("name", ">=", t), where("name", "<=", t + "\uf8ff"), limit(15))));
+  (await Promise.allSettled(jobs)).forEach((r) => { if (r.status === "fulfilled") r.value.docs.forEach((d) => out.set(d.id, { id: d.id, ...d.data() })); });
+  return [...out.values()];
+}
+
+export function GlobalSearch({ drivers, passengers, bookings, onNav, db: sdb }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
+  const [remote, setRemote] = useState({ d: [], p: [] });
+  useEffect(() => {
+    const s = q.trim();
+    if (!sdb || s.length < 3) { setRemote({ d: [], p: [] }); return; }
+    let dead = false;
+    const t = setTimeout(async () => {
+      const [d, p] = await Promise.all([searchUsersRemote(sdb, "drivers", s), searchUsersRemote(sdb, "passengers", s)]);
+      if (!dead) setRemote({ d, p });
+    }, 450);
+    return () => { dead = true; clearTimeout(t); };
+  }, [q, sdb]);
   const res = useMemo(() => {
     const s = q.trim().toLowerCase(); if (s.length < 2) return [];
     const has = (...v) => v.some((x) => String(x || "").toLowerCase().includes(s));
     return [
-      ...drivers.filter((d) => has(d.name, d.phone, d.plateNumber, d.email)).slice(0, 4).map((d) => ({ k: "سائق", icon: "🚕", t: d.name, s: `${d.phone || ""} · ${d.carBrand || ""}`, tab: "drivers" })),
-      ...passengers.filter((p) => has(p.name, p.phone, p.email)).slice(0, 4).map((p) => ({ k: "راكب", icon: "👤", t: p.name, s: p.phone, tab: "passengers" })),
+      ...mergeById(drivers.filter((d) => has(d.name, d.phone, d.plateNumber, d.email)), remote.d).slice(0, 5).map((d) => ({ k: "سائق", icon: "🚕", t: d.name, s: `${d.phone || ""} · ${d.carBrand || ""}`, tab: "drivers" })),
+      ...mergeById(passengers.filter((p) => has(p.name, p.phone, p.email)), remote.p).slice(0, 5).map((p) => ({ k: "راكب", icon: "👤", t: p.name, s: p.phone, tab: "passengers" })),
       ...bookings.filter((b) => has(b.id, b.passengerName, b.passengerPhone, b.driverInfo?.name)).slice(0, 4).map((b) => ({ k: "رحلة", icon: "🧾", t: `${b.passengerName || "راكب"} — ${DA(b.price)}`, s: `${b.originText || ""}`, tab: "rides" })),
     ];
-  }, [q, drivers, passengers, bookings]);
+  }, [q, drivers, passengers, bookings, remote]);
   return (
     <div style={{ position: "relative", flex: 1, maxWidth: 460 }}>
       <input value={q} onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)}
