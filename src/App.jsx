@@ -8,7 +8,6 @@ import * as LegalMod from "./Legal";
 // نسخ آمنة: لو كان ملف Legal.jsx على GitHub قديماً لا ينهار التطبيق
 const LegalLinks = (p) => (LegalMod.LegalLinks ? <LegalMod.LegalLinks {...p} /> : null);
 const LegalOverlay = (p) => (LegalMod.LegalOverlay ? <LegalMod.LegalOverlay {...p} /> : null);
-const SupportButton = (p) => (LegalMod.SupportButton ? <LegalMod.SupportButton {...p} /> : null);
 const OfflineBanner = (p) => (LegalMod.OfflineBanner ? <LegalMod.OfflineBanner {...p} /> : null);
 import { useRegions, wilayaOf, isEnabled } from "./Wilayas";
 import { AdSlot } from "./Ads";
@@ -861,6 +860,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
   const [showPinConfirm, setShowPinConfirm] = useState(false);
   const [showLoginPin, setShowLoginPin] = useState(false);
   const [otpMethod, setOtpMethod] = useState("sms"); // sms | whatsapp
+  const [chanPhone, setChanPhone] = useState(""); // الرقم الذي ينتظر اختيار قناة الإرسال
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const otpRefs = [useRef(),useRef(),useRef(),useRef()];
@@ -932,7 +932,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
   };
 
   // ===== SEND OTP (عبر Twilio Verify - Cloud Function) =====
-  const sendOTP = async (phoneNum) => {
+  const sendOTP = async (phoneNum, method) => {
     const digits = phoneNum.replace(/\D/g,"");
     if (digits.length < 9) { setError(lang==="ar"?"أدخل رقم هاتفك":"Entrez votre numéro"); return; }
     setLoading(true); setError("");
@@ -949,8 +949,10 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
         }
       }
       const sendOtpTwilio = httpsCallable(cloudFunctions, "sendOtpTwilio");
-      await sendOtpTwilio({ phone: fullPhone, channel: otpMethod });
+      const { data: sent } = await sendOtpTwilio({ phone: fullPhone, channel: method, lang: lang==="fr"?"fr":lang==="en"?"en":"ar" });
+      if (sent?.channel) method = sent.channel; // قد يتحوّل واتساب إلى SMS تلقائياً عند فشله
       // نخزن رقم الهاتف فقط (بدل confirmationResult الخاص بـ Firebase) لاستعماله عند التحقق
+      setOtpMethod(method);
       setConfirmResult({ phone: fullPhone });
       setStep("otp");
       setResendTimer(120);
@@ -960,6 +962,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
       const msgs = {
         "invalid-argument": lang==="ar"?"رقم غير صحيح":"Numéro invalide",
         "resource-exhausted": lang==="ar"?"تم قفل حسابك مؤقتاً 24 ساعة بسبب محاولات خاطئة متكررة":"Compte verrouillé 24h — trop de tentatives",
+        "failed-precondition": lang==="ar"?"واتساب غير متاح حالياً — اختر SMS":lang==="fr"?"WhatsApp indisponible — choisissez SMS":"WhatsApp is unavailable — choose SMS",
       };
       setError(msgs[e.code?.replace("functions/","")] || (lang==="ar"?"تعذر إرسال الرمز — حاول مجدداً":"Échec de l'envoi du code"));
     }
@@ -1114,6 +1117,13 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
     setLoading(false);
   };
 
+  // الخطوة الجديدة: شاشة اختيار قناة استلام الرمز
+  const askChannel = (phoneNum) => {
+    const digits = String(phoneNum||"").replace(/\D/g,"");
+    if (digits.length < 9) { setError(lang==="ar"?"أدخل رقم هاتفك":"Entrez votre numéro"); return; }
+    setError(""); setChanPhone(phoneNum); setStep("channel");
+  };
+
   const resendOTP = () => {
     if (resendTimer > 0) return;
     setOtp(Array(OTP_LEN).fill("")); setError(""); setStep("form");
@@ -1244,7 +1254,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
               if(phone.replace(/\D/g,"").length<9){setError(lang==="ar"?"أدخل رقم هاتفك":"Entrez votre numéro");return;}
               if(pinCode.length<4){setError(lang==="ar"?"كلمة المرور قصيرة (4 أحرف على الأقل)":"Mot de passe trop court");return;}
               if(pinCode!==pinConfirm){setError(lang==="ar"?"الكودان غير متطابقان":"Codes différents");return;}
-              setError(""); sendOTP(phone);
+              setError(""); askChannel(phone);
             }} disabled={loading}
               style={{ background:`${C.dark}`,border:"none",borderRadius:16,padding:16,color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:16,cursor:"pointer",opacity:loading?0.7:1,display:"flex",alignItems:"center",justifyContent:"center",gap:8 }}>
               {loading?<><span style={{ width:18,height:18,border:"2px solid #fff",borderTopColor:"transparent",borderRadius:"50%",display:"inline-block",animation:"spin 1s linear infinite" }} />{lang==="ar"?"جارٍ...":"..."}</>:`📨 ${lang==="ar"?"إرسال رمز التحقق":"Envoyer le code"}`}
@@ -1269,13 +1279,37 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
                 style={{ flex:1,minWidth:0,width:"100%",boxSizing:"border-box",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"13px 10px",fontFamily:"inherit",fontSize:16,color:C.text,outline:"none",direction:"ltr",textAlign:"center",fontWeight:700 }} />
             </div>
             {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"10px 14px",fontSize:13,color:C.red,textAlign:"center" }}>{error}</div>}
-            <button onClick={()=>sendOTP(resetPhone)} disabled={loading||resetPhone.replace(/\D/g,"").length<9}
+            <button onClick={()=>askChannel(resetPhone)} disabled={loading||resetPhone.replace(/\D/g,"").length<9}
               style={{ background:resetPhone.replace(/\D/g,"").length>=9?`linear-gradient(135deg,${C.blue},#5b3fe6)`:C.border,border:"none",borderRadius:16,padding:16,color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:16,cursor:"pointer",opacity:loading?0.7:1,display:"flex",alignItems:"center",justifyContent:"center",gap:8 }}>
               {loading?"...":`📨 ${lang==="ar"?"إرسال رمز التحقق":"Envoyer"}`}
             </button>
             <button onClick={()=>switchTab("login")} style={{ background:"none",border:"none",color:C.textMuted,fontFamily:"inherit",fontSize:13,cursor:"pointer",textAlign:"center" }}>
               ← {lang==="ar"?"رجوع للدخول":"Retour connexion"}
             </button>
+          </div>
+        )}
+
+        {/* ===== اختيار قناة استلام الرمز ===== */}
+        {step==="channel"&&(
+          <div style={{ background:C.card,borderRadius:24,padding:24,boxShadow:C.shadow,display:"flex",flexDirection:"column",gap:12 }}>
+            <div style={{ textAlign:"center",marginBottom:4 }}>
+              <div style={{ fontWeight:800,fontSize:17,color:C.text }}>{lang==="ar"?"كيف تريد استلام الرمز؟":lang==="fr"?"Comment recevoir le code ?":"How do you want to get the code?"}</div>
+              <div style={{ fontSize:13,color:C.textMuted,marginTop:6 }}>
+                {lang==="ar"?"سيصل الرمز إلى الرقم":lang==="fr"?"Le code sera envoyé au":"The code goes to"} <span style={{ color:C.text,fontWeight:700,direction:"ltr",display:"inline-block" }}>+213{String(chanPhone).replace(/\D/g,"").replace(/^0/,"")}</span>
+              </div>
+            </div>
+            {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"10px 14px",fontSize:13,color:C.red,textAlign:"center" }}>{error}</div>}
+            <button onClick={()=>sendOTP(chanPhone,"whatsapp")} disabled={loading}
+              style={{ background:"#25D366",border:"none",borderRadius:16,padding:"16px 14px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:16,cursor:"pointer",opacity:loading?0.7:1,display:"flex",alignItems:"center",justifyContent:"center",gap:10 }}>
+              <span style={{ fontSize:20 }}>🟢</span>
+              {lang==="ar"?"رمز واتساب":lang==="fr"?"Code WhatsApp":"WhatsApp code"}
+            </button>
+            <button onClick={()=>sendOTP(chanPhone,"sms")} disabled={loading}
+              style={{ background:C.dark,border:"none",borderRadius:16,padding:"16px 14px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:16,cursor:"pointer",opacity:loading?0.7:1,display:"flex",alignItems:"center",justifyContent:"center",gap:10 }}>
+              <span style={{ fontSize:20 }}>💬</span>
+              {lang==="ar"?"رمز SMS":lang==="fr"?"Code SMS":"SMS code"}
+            </button>
+            {loading&&<div style={{ textAlign:"center",fontSize:13,color:C.textMuted }}>{lang==="ar"?"جارٍ الإرسال...":lang==="fr"?"Envoi...":"Sending..."}</div>}
           </div>
         )}
 
@@ -1315,7 +1349,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
               {resendTimer>0?(
                 <span style={{ fontSize:13,color:C.textMuted }}>{lang==="ar"?"إعادة الإرسال بعد":"Renvoi dans"} <span style={{ color:accent,fontWeight:700 }}>{resendTimer}ث</span></span>
               ):(
-                <button onClick={()=>{ resendOTP(); sendOTP(authTab==="reset"?resetPhone:phone); }} style={{ background:"none",border:"none",color:accent,fontFamily:"inherit",fontSize:13,cursor:"pointer",fontWeight:700,textDecoration:"underline" }}>
+                <button onClick={()=>{ resendOTP(); askChannel(authTab==="reset"?resetPhone:phone); }} style={{ background:"none",border:"none",color:accent,fontFamily:"inherit",fontSize:13,cursor:"pointer",fontWeight:700,textDecoration:"underline" }}>
                   🔄 {lang==="ar"?"إعادة إرسال":"Renvoyer"}
                 </button>
               )}
@@ -1843,8 +1877,7 @@ function PassengerApp({ onLogout, user, lang, setLang }) {
             </button>
           ))}
         </div>
-        <div style={{ height:76 }} />{/* مساحة للزر الأخضر "اتصل بنا" */}
-        <SupportButton lang={lang} />
+        <div style={{ height:24 }} />
       </div>
     </div>
   );
@@ -2229,7 +2262,6 @@ export default function App() {
       <PermissionGate lang={lang} />
       <OfflineBanner lang={lang} />
       <LegalOverlay />
-      {screen==="app"&&role==="driver"&&<SupportButton lang={lang} lift={92} />}
       <div style={{ position:"fixed",bottom:2,left:0,right:0,textAlign:"center",fontSize:9,color:"#8884",pointerEvents:"none",zIndex:1 }}>AL-BURAQ v2.7</div>
       {screen==="auth"&&<div style={{ position:"fixed",bottom:22,left:0,right:0,zIndex:5 }}><LegalLinks lang={lang} /></div>}
       {screen==="welcome"&&<WelcomeScreen onSelect={r=>{setRole(r);setScreen("auth");}} lang={lang} setLang={changeLang} />}
