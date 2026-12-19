@@ -1,9 +1,9 @@
 import { useState, useEffect } from "react";
-import { DashboardPro, LiveOps, RidesPanel, SafetyPanel, GlobalSearch, PricingPanel, RegionsPanel, PromosPanel, MissionsAdmin, AdsAdmin, ComplaintsPro, AccountsPanel, adminProStyles, useIsMobile } from "./AdminPro";
+import { searchUsersRemote, DashboardPro, LiveOps, RidesPanel, SafetyPanel, GlobalSearch, PricingPanel, RegionsPanel, PromosPanel, MissionsAdmin, AdsAdmin, ComplaintsPro, AccountsPanel, adminProStyles, useIsMobile } from "./AdminPro";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, signInWithCustomToken, sendPasswordResetEmail, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "firebase/auth";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { getFirestore, collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, serverTimestamp, query, orderBy, addDoc, increment } from "firebase/firestore";
+import { getFirestore, collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, serverTimestamp, query, orderBy, addDoc, increment, where, limit, getCountFromServer } from "firebase/firestore";
 
 // Firebase مستقل لصفحة الإدارة
 const firebaseConfig = {
@@ -321,10 +321,11 @@ function Sidebar({ tab, setTab, admin, onLogout, counts, isMobile, open, onClose
 }
 
 // ===== DASHBOARD =====
-function Dashboard({ drivers, passengers, admins }) {
+function Dashboard({ drivers, passengers, admins, stats }) {
   const pending = drivers.filter(d => d.verificationStatus === "pending");
   const approved = drivers.filter(d => d.verificationStatus === "approved");
   const rejected = drivers.filter(d => d.verificationStatus === "rejected");
+  const S = (k, fb) => (stats && stats[k] != null ? stats[k] : fb);
 
   const activity = [
     { text: "سائق جديد طلب التوثيق", time: "منذ 5 دقائق", icon: "🚕", color: C.orange },
@@ -342,10 +343,10 @@ function Dashboard({ drivers, passengers, admins }) {
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14, marginBottom: 24 }}>
-        <StatCard icon="🚕" label="إجمالي السائقين" value={drivers.length} sub={`${approved.length} معتمد`} color={C.green} trend="12% هذا الأسبوع" />
-        <StatCard icon="⏳" label="بانتظار الموافقة" value={pending.length} sub="طلبات جديدة" color={C.orange} />
-        <StatCard icon="👥" label="إجمالي الركاب" value={passengers.length} sub="مستخدم نشط" color={C.blue} trend="8% هذا الأسبوع" />
-        <StatCard icon="❌" label="طلبات مرفوضة" value={rejected.length} color={C.red} />
+        <StatCard icon="🚕" label="إجمالي السائقين" value={S("drivers", drivers.length)} sub={`${S("approved", approved.length)} معتمد`} color={C.green} trend="12% هذا الأسبوع" />
+        <StatCard icon="⏳" label="بانتظار الموافقة" value={S("pending", pending.length)} sub="طلبات جديدة" color={C.orange} />
+        <StatCard icon="👥" label="إجمالي الركاب" value={S("passengers", passengers.length)} sub="مستخدم مسجل" color={C.blue} trend="8% هذا الأسبوع" />
+        <StatCard icon="❌" label="طلبات مرفوضة" value={S("rejected", rejected.length)} color={C.red} />
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
@@ -385,9 +386,17 @@ function Dashboard({ drivers, passengers, admins }) {
 }
 
 // ===== DRIVERS =====
-function DriversPanel({ drivers, isSuperAdmin }) {
+function DriversPanel({ drivers, isSuperAdmin, stats }) {
   const [filter, setFilter] = useState("pending");
   const [search, setSearch] = useState("");
+  const [remote, setRemote] = useState([]);
+  useEffect(() => {
+    const t = search.trim();
+    if (t.length < 3) { setRemote([]); return; }
+    let dead = false;
+    const id = setTimeout(async () => { const r = await searchUsersRemote(db, "drivers", t); if (!dead) setRemote(r); }, 450);
+    return () => { dead = true; clearTimeout(id); };
+  }, [search]);
   const [selected, setSelected] = useState(null);
   const [rejectReason, setRejectReason] = useState("");
   const [showReject, setShowReject] = useState(null);
@@ -398,12 +407,13 @@ function DriversPanel({ drivers, isSuperAdmin }) {
     const matchSearch = !search || d.name?.includes(search) || d.email?.includes(search) || d.plateNumber?.includes(search) || d.wilaya?.includes(search);
     return matchFilter && matchSearch;
   });
+  if (search.trim().length >= 3) remote.forEach(r => { if (!filtered.some(x => x.id === r.id)) filtered.push(r); }); // نتائج من كامل القاعدة
 
   const counts = {
-    all: drivers.length,
-    pending: drivers.filter(d => d.verificationStatus === "pending" || !d.verificationStatus).length,
-    approved: drivers.filter(d => d.verificationStatus === "approved").length,
-    rejected: drivers.filter(d => d.verificationStatus === "rejected").length,
+    all: stats?.drivers ?? drivers.length,
+    pending: stats?.pending ?? drivers.filter(d => d.verificationStatus === "pending" || !d.verificationStatus).length,
+    approved: stats?.approved ?? drivers.filter(d => d.verificationStatus === "approved").length,
+    rejected: stats?.rejected ?? drivers.filter(d => d.verificationStatus === "rejected").length,
   };
 
   const approveDriver = async (id) => {
@@ -593,9 +603,18 @@ function DriversPanel({ drivers, isSuperAdmin }) {
 }
 
 // ===== PASSENGERS =====
-function PassengersPanel({ passengers, isSuperAdmin }) {
+function PassengersPanel({ passengers, isSuperAdmin, stats }) {
   const [search, setSearch] = useState("");
+  const [remote, setRemote] = useState([]);
+  useEffect(() => {
+    const t = search.trim();
+    if (t.length < 3) { setRemote([]); return; }
+    let dead = false;
+    const id = setTimeout(async () => { const r = await searchUsersRemote(db, "passengers", t); if (!dead) setRemote(r); }, 450);
+    return () => { dead = true; clearTimeout(id); };
+  }, [search]);
   const filtered = passengers.filter(p => !search || p.name?.includes(search) || p.email?.includes(search) || p.phone?.includes(search));
+  if (search.trim().length >= 3) remote.forEach(r => { if (!filtered.some(x => x.id === r.id)) filtered.push(r); });
 
   const deletePassenger = async (id) => {
     if (!window.confirm("حذف هذا الراكب؟")) return;
@@ -606,7 +625,7 @@ function PassengersPanel({ passengers, isSuperAdmin }) {
     <div>
       <div style={{ marginBottom: 20 }}>
         <div style={{ fontSize: 22, fontWeight: 800, color: C.text, marginBottom: 4 }}>👥 إدارة الركاب</div>
-        <div style={{ fontSize: 13, color: C.textMuted }}>{passengers.length} راكب مسجل</div>
+        <div style={{ fontSize: 13, color: C.textMuted }}>{(stats?.passengers ?? passengers.length).toLocaleString()} راكب مسجل</div>
       </div>
       <input value={search} onChange={e => setSearch(e.target.value)} placeholder="🔍 بحث بالاسم، البريد، الهاتف..."
         style={{ width: "100%", maxWidth: 400, background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontFamily: "inherit", fontSize: 13, color: C.text, outline: "none", direction: "rtl", marginBottom: 16 }} />
@@ -816,7 +835,7 @@ function ReportsPanel({ drivers, passengers }) {
 }
 
 // ===== ANALYTICS (الإيرادات اليومية، معدل الإلغاء، متوسط وقت الانتظار) =====
-function AnalyticsPanel({ bookings }) {
+function AnalyticsPanel({ bookings, stats }) {
   const DAYS = 7;
   const dayKey = (d) => d.toISOString().slice(0, 10);
   const today = new Date();
@@ -826,7 +845,7 @@ function AnalyticsPanel({ bookings }) {
 
   const completed = bookings.filter(b => b.status === "completed" || b.status === "rated");
   const cancelled = bookings.filter(b => b.status === "cancelled");
-  const total = bookings.length;
+  const total = stats?.bookings ?? bookings.length; // الإجمالي الحقيقي من الخادم؛ الرسوم اليومية من آخر 300 رحلة
 
   const revenueByDay = {};
   completed.forEach(b => {
@@ -839,7 +858,8 @@ function AnalyticsPanel({ bookings }) {
   const maxRevenue = Math.max(1, ...revenueSeries.map(r => r.value));
   const totalRevenue7d = revenueSeries.reduce((s, r) => s + r.value, 0);
 
-  const cancellationRate = total ? Math.round((cancelled.length / total) * 100) : 0;
+  const cancelledN = stats?.cancelled ?? cancelled.length;
+  const cancellationRate = total ? Math.round((cancelledN / total) * 100) : 0;
 
   const waitTimes = [];
   bookings.forEach(b => {
@@ -858,7 +878,7 @@ function AnalyticsPanel({ bookings }) {
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14, marginBottom: 20 }}>
         <StatCard icon="💰" label="إيرادات آخر 7 أيام" value={`${totalRevenue7d.toLocaleString()} دج`} sub={`${completed.length} رحلة مكتملة (كل الوقت)`} color={C.green} />
-        <StatCard icon="🚫" label="معدل الإلغاء" value={`${cancellationRate}%`} sub={`${cancelled.length} من ${total} طلب`} color={cancellationRate > 20 ? C.red : C.orange} />
+        <StatCard icon="🚫" label="معدل الإلغاء" value={`${cancellationRate}%`} sub={`${cancelledN} من ${total} طلب`} color={cancellationRate > 20 ? C.red : C.orange} />
         <StatCard icon="⏱️" label="متوسط وقت الانتظار" value={avgWait !== null ? `${avgWait.toFixed(1)} دق` : "—"} sub="من الطلب حتى قبول سائق" color={C.blue} />
       </div>
 
@@ -1277,16 +1297,44 @@ export default function AdminApp() {
   const isMobile = useIsMobile();
   const [loadErr, setLoadErr] = useState("");
 
+  // أعداد حقيقية من الخادم (تعمل مع ملايين المستخدمين: عدّ بالفهرس لا قراءة الوثائق)
+  const [stats, setStats] = useState(null);
+  useEffect(() => {
+    if (!admin || !db) return;
+    let dead = false;
+    const cnt = (q) => getCountFromServer(q).then((x) => x.data().count).catch(() => null);
+    const load = async () => {
+      const D = collection(db, "drivers"), B = collection(db, "bookings");
+      const [drivers, approved, pending, rejected, passengers, bookings, completed, cancelled] = await Promise.all([
+        cnt(D), cnt(query(D, where("verificationStatus", "==", "approved"))), cnt(query(D, where("verificationStatus", "==", "pending"))),
+        cnt(query(D, where("verificationStatus", "==", "rejected"))), cnt(collection(db, "passengers")), cnt(B),
+        cnt(query(B, where("status", "in", ["completed", "rated"]))), cnt(query(B, where("status", "==", "cancelled"))),
+      ]);
+      if (!dead) setStats({ drivers, approved, pending, rejected, passengers, bookings, completed, cancelled });
+    };
+    load();
+    const id = setInterval(load, 120000);
+    return () => { dead = true; clearInterval(id); };
+  }, [admin]);
+
+  // قراءة محدودة: لا نحمّل مجموعة كاملة. السائقون = المعلّقون + المتصلون + آخر 300، والرحلات = آخر 300
   useEffect(() => {
     if (!admin || !db) return;
     setLoadErr("");
-    const u1 = onSnapshot(collection(db, "drivers"), snap => setDrivers(snap.docs.map(d => ({ id: d.id, ...d.data() }))), e => setLoadErr("تعذر قراءة بيانات السائقين: " + (e.code || e.message)));
-    const u2 = onSnapshot(collection(db, "passengers"), snap => setPassengers(snap.docs.map(d => ({ id: d.id, ...d.data() }))), e => setLoadErr("تعذر قراءة بيانات الركاب: " + (e.code || e.message)));
+    const err = (what) => (e) => setLoadErr("تعذر قراءة بيانات " + what + ": " + (e.code || e.message));
+    const parts = { a: [], b: [], c: [] };
+    const merge = () => { const m = new Map(); [...parts.a, ...parts.b, ...parts.c].forEach((x) => m.set(x.id, x)); setDrivers([...m.values()]); };
+    const mk = (k) => (snap) => { parts[k] = snap.docs.map((d) => ({ id: d.id, ...d.data() })); merge(); };
+    const D = collection(db, "drivers");
+    const u1a = onSnapshot(query(D, where("verificationStatus", "==", "pending"), limit(200)), mk("a"), err("السائقين"));
+    const u1b = onSnapshot(query(D, where("isOnline", "==", true), limit(300)), mk("b"), () => {});
+    const u1c = onSnapshot(query(D, limit(300)), mk("c"), () => {});
+    const u2 = onSnapshot(query(collection(db, "passengers"), limit(300)), snap => setPassengers(snap.docs.map(d => ({ id: d.id, ...d.data() }))), err("الركاب"));
     const u3 = admin.role === "super" ? onSnapshot(collection(db, "admins"), snap => setAdmins(snap.docs.map(d => ({ id: d.id, ...d.data() })))) : () => {};
-    const u4 = onSnapshot(collection(db, "reports"), snap => setReports(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
-    const u5 = onSnapshot(collection(db, "bookings"), snap => setBookings(snap.docs.map(d => ({ id: d.id, ...d.data() }))), e => setLoadErr("تعذر قراءة بيانات الرحلات: " + (e.code || e.message)));
-    const u6 = onSnapshot(collection(db, "sos_alerts"), snap => setSos(snap.docs.map(d => ({ id: d.id, ...d.data() }))), () => {});
-    return () => { u1(); u2(); u3(); u4(); u5(); u6(); };
+    const u4 = onSnapshot(query(collection(db, "reports"), limit(300)), snap => setReports(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
+    const u5 = onSnapshot(query(collection(db, "bookings"), orderBy("createdAt", "desc"), limit(300)), snap => setBookings(snap.docs.map(d => ({ id: d.id, ...d.data() }))), err("الرحلات"));
+    const u6 = onSnapshot(query(collection(db, "sos_alerts"), limit(100)), snap => setSos(snap.docs.map(d => ({ id: d.id, ...d.data() }))), () => {});
+    return () => { u1a(); u1b(); u1c(); u2(); u3(); u4(); u5(); u6(); };
   }, [admin]);
 
   // انتهاء صلاحية التحقق الثنائي (12 ساعة): نعيد المدير الرئيسي لشاشة الدخول بدل أن تختفي البيانات
@@ -1327,7 +1375,7 @@ export default function AdminApp() {
       <main style={{ flex: 1, marginRight: isMobile ? 0 : 220, padding: isMobile ? "16px 14px 40px" : "24px 28px", overflowY: "auto", minHeight: "100vh", minWidth: 0 }}>
         <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 20 }}>
           {isMobile && <button onClick={() => setMenu(true)} style={{ width: 42, height: 42, borderRadius: 12, background: C.card || "#161113", border: `1px solid ${C.border}`, color: "#fff", fontSize: 18, cursor: "pointer" }}>☰</button>}
-          <GlobalSearch drivers={drivers} passengers={passengers} bookings={bookings} onNav={setTab} />
+          <GlobalSearch drivers={drivers} passengers={passengers} bookings={bookings} onNav={setTab} db={db} />
           <button onClick={() => setTab("safety")} title="الطوارئ" style={{ position: "relative", width: 42, height: 42, borderRadius: 12, background: counts.openSos ? "#f8514922" : "#161113", border: `1px solid ${counts.openSos ? "#f85149" : C.border}`, cursor: "pointer", fontSize: 18 }}>🔔{counts.openSos > 0 && <span style={{ position: "absolute", top: -5, left: -5, background: "#f85149", color: "#fff", borderRadius: 10, fontSize: 10, padding: "1px 6px", fontWeight: 800 }}>{counts.openSos}</span>}</button>
         </div>
         {loadErr && <div style={{ background: C.redGlow, border: `1px solid ${C.red}44`, borderRadius: 10, padding: "12px 16px", color: C.redLight, fontSize: 13, marginBottom: 20 }}>⚠️ {loadErr}</div>}
@@ -1340,11 +1388,11 @@ export default function AdminApp() {
         {tab === "promos" && <PromosPanel db={db} canEdit={admin.role === "super"} />}
         {tab === "ads" && <AdsAdmin db={db} canEdit={admin.role === "super"} adminName={admin.name} />}
         {tab === "safety" && <SafetyPanel sos={sos} db={db} isMobile={isMobile} />}
-        {tab === "drivers" && <DriversPanel drivers={drivers} isSuperAdmin={admin.role === "super"} />}
-        {tab === "passengers" && <PassengersPanel passengers={passengers} isSuperAdmin={admin.role === "super"} />}
+        {tab === "drivers" && <DriversPanel drivers={drivers} isSuperAdmin={admin.role === "super"} stats={stats} />}
+        {tab === "passengers" && <PassengersPanel passengers={passengers} isSuperAdmin={admin.role === "super"} stats={stats} />}
         {tab === "admins" && admin.role === "super" && <AdminsPanel admins={admins} currentAdmin={admin} />}
         {tab === "reports" && <ReportsPanel drivers={drivers} passengers={passengers} />}
-        {tab === "analytics" && <AnalyticsPanel bookings={bookings} />}
+        {tab === "analytics" && <AnalyticsPanel bookings={bookings} stats={stats} />}
         {tab === "complaints" && <ComplaintsPro reports={reports} drivers={drivers} passengers={passengers} bookings={bookings} db={db} adminName={admin.name} isSuper={admin.role === "super"} isMobile={isMobile} />}
         {tab === "accounts" && <AccountsPanel drivers={drivers} passengers={passengers} db={db} adminName={admin.name} isSuper={admin.role === "super"} isMobile={isMobile} />}
         {tab === "subscriptions" && <SubscriptionPanel drivers={drivers} isSuperAdmin={admin.role === "super"} />}
