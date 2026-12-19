@@ -30,6 +30,7 @@ import { GoogleMap, useJsApiLoader, Marker, DirectionsRenderer, Autocomplete } f
 const DriverDashboard = lazy(()=>import("./DriverDashboard2"));
 import { ShareButton, TierProgress } from "./ReferralShare";
 import { Avatar, PhotoSheet } from "./ProfilePhoto";
+import { HelpMenu } from "./Support";
 import { SavedPlacesBar, SchedulePicker, scheduleToTimestamp, scheduleValid, PromoBox, OffersBanner, UpcomingRides, HistoryScreen } from "./PassengerExtras";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
@@ -416,10 +417,7 @@ function RatingModal({ booking, driver, onSubmit, onSkip, lang }) {
     try {
       await addDoc(collection(db,"ratings"),{ bookingId:booking?.id,driverId:booking?.driverId,passengerId:booking?.passengerId,rating,comment,tags,type:"passenger_to_driver",createdAt:serverTimestamp() });
       try{ await setDoc(doc(db,"ride_codes",ref.id),{passengerId:user.uid,code:rideCode,fails:0,createdAt:serverTimestamp()}); }catch(e){console.log("ride_code",e);}
-      if(booking?.driverId){
-        const dSnap=await getDoc(doc(db,"drivers",booking.driverId));
-        if(dSnap.exists()){const d=dSnap.data();const n=(d.totalRatings||0)+1;await updateDoc(doc(db,"drivers",booking.driverId),{rating:Math.round(((d.rating||0)*(d.totalRatings||0)+rating)/n*10)/10,totalRatings:n});}
-      }
+      // متوسط تقييم السائق يُحسب في الخادم (onNewRating)
       if(booking?.id) await updateDoc(doc(db,"bookings",booking.id),{passengerRating:rating,status:"rated"});
       // نقاط للراكب (5 نقاط لكل رحلة مكتملة)
       if(booking?.passengerId) await updateDoc(doc(db,"passengers",booking.passengerId),{points:increment(5),totalRides:increment(1)});
@@ -685,7 +683,7 @@ function TaxiMap({ origin, destination, showDrivers, height=220, onMapClick, pic
   const [nearbyDrivers,setNearbyDrivers]=useState([]);
   const mapRef=useRef(null);
   useEffect(()=>{ navigator.geolocation?.getCurrentPosition(p=>setUserLocation({lat:p.coords.latitude,lng:p.coords.longitude}),()=>{}); },[]);
-  useEffect(()=>{ if(!showDrivers) return; const u=onSnapshot(query(collection(db,"drivers"),where("isOnline","==",true),where("verificationStatus","==","approved"),limit(100)),s=>setNearbyDrivers(s.docs.filter(d=>d.data().isOnline&&d.data().verificationStatus==="approved"&&d.data().location).map(d=>({id:d.id,...d.data()})))); return()=>u(); },[showDrivers]);
+  useEffect(()=>{ if(!showDrivers) return; const la=userLocation.lat; const u=onSnapshot(query(collection(db,"driver_locs"),where("lat",">=",la-0.12),where("lat","<=",la+0.12),limit(100)),s=>{ const now=Date.now(); setNearbyDrivers(s.docs.map(d=>({id:d.id,...d.data()})).filter(d=>d.at>now-90000&&typeof d.lng==="number").map(d=>({id:d.id,location:{lat:d.lat,lng:d.lng}}))); },()=>{}); return()=>u(); },[showDrivers,userLocation.lat>0?Math.round(userLocation.lat*10):0]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(()=>{ if(!origin||!destination){setDirections(null);return;} new window.google.maps.DirectionsService().route({origin,destination,travelMode:"DRIVING"},(r,s)=>{if(s==="OK")setDirections(r);}); },[origin,destination]);
   const onLoad=useCallback(m=>{mapRef.current=m;},[]);
   const makeMarker=(emoji,color)=>"data:image/svg+xml;charset=UTF-8,"+encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><circle cx='20' cy='20' r='18' fill='${color}' stroke='white' stroke-width='3'/><text x='20' y='27' text-anchor='middle' font-size='18'>${emoji}</text></svg>`);
@@ -1828,7 +1826,7 @@ function PassengerApp({ onLogout, user, lang, setLang }) {
         <div style={{ display:"flex",gap:10,pointerEvents:"auto" }}>
           <button onClick={onLogout} aria-label="logout" style={{ width:46,height:46,borderRadius:"50%",background:C.card,border:"none",boxShadow:"0 4px 16px rgba(0,0,0,0.18)",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center" }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={C.text} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></button>
         </div>
-        <div style={{ width:46 }} />
+        <div style={{ pointerEvents:"auto" }}><HelpMenu C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} role="passenger" uid={user?.uid} /></div>
       </div>
       {showPhoto&&<PhotoSheet photo={passengerData?.photoURL} name={passengerName} lang={lang==="fr"||lang==="en"?lang:"ar"} onSave={savePhoto} onClose={()=>setShowPhoto(false)} />}
       {/* اللوحة السفلية */}
