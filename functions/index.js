@@ -1123,14 +1123,29 @@ exports.onBookingPromoUsed = functions.firestore.document("bookings/{id}").onCre
 
 // الرحلات المجدولة: كل 5 دقائق نُفعّل ما يقترب موعده (خلال 20 دقيقة) ونُخطر السائقين القريبين
 exports.releaseScheduledRides = onSchedule({ schedule: "every 5 minutes", region: "europe-west1", timeZone: "Africa/Algiers" }, async () => {
-  const snap = await db.collection("bookings").where("status", "==", "scheduled").get();
   const horizon = Date.now() + 20 * 60000;
+  // فقط المستحق منها (نطاق على scheduledAt)؛ إن لم يوجد الفهرس المركّب نرجع لقراءة محدودة
+  let snap;
+  try {
+    snap = await db.collection("bookings").where("status", "==", "scheduled").where("scheduledAt", "<=", admin.firestore.Timestamp.fromMillis(horizon)).limit(300).get();
+  } catch (e) {
+    console.warn("scheduled index fallback:", e?.message);
+    snap = await db.collection("bookings").where("status", "==", "scheduled").limit(1000).get();
+  }
   const due = snap.docs.filter((d) => (d.data().scheduledAt?.toMillis?.() || Infinity) <= horizon);
   if (!due.length) return;
-  const driversSnap = await db.collection("drivers").where("isOnline", "==", true).where("verificationStatus", "==", "approved").get();
-  const drivers = driversSnap.docs.map((d) => d.data()).filter((d) => d.fcmToken && d.location);
   for (const d of due) {
     const b = d.data();
+    // سائقون قريبون فقط (صندوق جغرافي على خط العرض) بدل قراءة كل المتصلين
+    let drSnap;
+    try {
+      drSnap = await db.collection("drivers").where("isOnline", "==", true).where("verificationStatus", "==", "approved")
+        .where("location.lat", ">=", b.originLat - 0.06).where("location.lat", "<=", b.originLat + 0.06).limit(300).get();
+    } catch (e) {
+      console.warn("drivers geo fallback:", e?.message);
+      drSnap = await db.collection("drivers").where("isOnline", "==", true).where("verificationStatus", "==", "approved").limit(500).get();
+    }
+    const drivers = drSnap.docs.map((x) => x.data()).filter((x) => x.fcmToken && x.location && !(x.busy && Date.now() - (Number(x.busyAt) || 0) < 3 * 3600 * 1000));
     await d.ref.update({ status: "pending", releasedAt: FV.serverTimestamp(), notifiedAt: FV.serverTimestamp() });
     const toRad = Math.PI / 180;
     const tokens = drivers.filter((dr) => {
