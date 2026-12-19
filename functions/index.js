@@ -747,6 +747,8 @@ exports.sendOtpTwilio = onCall(
     await rateLimit("otp:" + phone, 3, 3600000, "تجاوزت عدد الرموز المسموح، حاول بعد ساعة");
     await rateLimit("otpip:" + clientIp(request), 300, 3600000, "طلبات كثيرة من هذا الاتصال، حاول لاحقاً");
 
+    // SMS أغلى من واتساب (8 مقابل 4 دج): سقف أشدّ لطلبات SMS المباشرة
+    if (channel === "sms") await rateLimit("otpsms:" + phone, 2, 3600000, "تجاوزت عدد رسائل SMS المسموحة، جرّب واتساب أو حاول بعد ساعة");
     const codeRef = admin.firestore().collection("otp_codes").doc(phone);
     // واتساب أولاً: نولّد رمزاً من 4 أرقام ونحفظ بصمته فقط. إن فشل الإرسال نكمل بـ SMS تلقائياً
     if (channel === "whatsapp") {
@@ -1503,3 +1505,441 @@ exports.cleanupRateLimits = onSchedule({ schedule: "every 24 hours", region: "eu
     await batch.commit();
   }
 });
+
+// ============================================================
+// ===============  المحفظة المالية + التحويلات  ===============
+// ============================================================
+// رصيد داخلي (دج صحيحة). كل حركة تمر من هنا فقط (العميل لا يكتب في المحافظ). كل تحويل: كود الحساب + معاملة ذرّية.
+// wallets/{uid}            : { no, balance, dayKey, daySent }
+// wallets/{uid}/tx/{id}    : سجل الحركات
+// wallet_index/{no}        : { uid }  (خادم فقط) — للبحث برقم المحفظة
+// wallet_idem/{key}        : منع تكرار نفس العملية عند ضغطتين/إعادة اتصال
+const WALLET_ALPHA = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // بلا 0/O/1/I لتفادي الالتباس
+const WALLET_MIN = 50, WALLET_MAX = 50000, WALLET_DAY_MAX = 100000;
+const WALLET_ADMIN_MAX = 500000, WALLET_SUBADMIN_MAX = 50000;
+const isAdminReq = (req) => isSuperReq(req) || req.auth?.token?.admin === true;
+
+function walletCheckChar(body) {
+  // أوزان فردية (أولية نسبياً مع 32) فيُكشف أي خطأ في حرف واحد دائماً
+  let s = 0;
+  for (let i = 0; i < body.length; i++) s += (WALLET_ALPHA.indexOf(body[i]) + 1) * (2 * i + 3);
+  return WALLET_ALPHA[s % WALLET_ALPHA.length];
+}
+function newWalletNo() {
+  const r = require("crypto");
+  let body = "BQ";
+  for (let i = 0; i < 9; i++) body += WALLET_ALPHA[r.randomInt(0, WALLET_ALPHA.length)];
+  return body + walletCheckChar(body);
+}
+// يعيد الرقم بصيغته القياسية أو null إن كان غير صالح (طول/بادئة/حرف تحقق)
+function normWalletNo(raw) {
+  const s = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (s.length !== 12 || !s.startsWith("BQ")) return null;
+  for (const ch of s) if (!WALLET_ALPHA.includes(ch)) return null;
+  return walletCheckChar(s.slice(0, 11)) === s[11] ? s : null;
+}
+const dayKeyDZ = () => new Date(Date.now() + 3600000).toISOString().slice(0, 10);
+
+async function ensureWallet(uid) {
+  const wref = db.collection("wallets").doc(uid);
+  const s = await wref.get();
+  if (s.exists) return s.data();
+  for (let i = 0; i < 8; i++) {
+    const no = newWalletNo(), iref = db.collection("wallet_index").doc(no);
+    const out = await db.runTransaction(async (tx) => {
+      const [a, b] = await Promise.all([tx.get(wref), tx.get(iref)]);
+      if (a.exists) return a.data();
+      if (b.exists) return null; // تصادم نادر → نجرّب رقماً آخر
+      const w = { no, balance: 0, dayKey: "", daySent: 0, createdAt: FV.serverTimestamp() };
+      tx.set(wref, w); tx.set(iref, { uid });
+      return { ...w };
+    });
+    if (out) return out;
+  }
+  throw new HttpsError("internal", "تعذر إنشاء رقم المحفظة");
+}
+// الاسم الكامل الحي (من ملف السائق أو الراكب)
+async function walletIdentity(uid) {
+  const [d, p] = await Promise.all([db.collection("drivers").doc(uid).get(), db.collection("passengers").doc(uid).get()]);
+  const dd = d.exists ? d.data() : {}, pd = p.exists ? p.data() : {};
+  const name = [dd.name, pd.name].find((n) => String(n || "").trim().split(/\s+/).length >= 2) || dd.name || pd.name || "مستخدم";
+  return { name: String(name).trim(), phone: dd.phone || pd.phone || "", tokens: [dd.fcmToken, pd.fcmToken].filter(Boolean), blocked: [dd, pd].some((x) => x.blocked === true || (x.suspendedUntil?.toMillis?.() || 0) > Date.now()) };
+}
+async function walletNotify(uid, title, body) {
+  try { const id = await walletIdentity(uid); await sendToMultiple([...new Set(id.tokens)], title, body, { type: "wallet", screen: "wallet" }); } catch (e) {}
+}
+async function uidOfWalletNo(no) {
+  const s = await db.collection("wallet_index").doc(no).get();
+  return s.exists ? s.data().uid : null;
+}
+
+exports.walletEnsure = onCall({ region: "europe-west1", maxInstances: 60 }, async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
+  const w = await ensureWallet(req.auth.uid);
+  return { no: w.no, balance: w.balance || 0 };
+});
+// إنشاء رقم المحفظة تلقائياً عند إنشاء أي حساب جديد
+exports.onPassengerWallet = functions.runWith({ maxInstances: 20 }).firestore.document("passengers/{uid}").onCreate((s, c) => ensureWallet(c.params.uid).catch((e) => console.error("wallet create", e.message)));
+exports.onDriverWallet = functions.runWith({ maxInstances: 20 }).firestore.document("drivers/{uid}").onCreate((s, c) => ensureWallet(c.params.uid).catch((e) => console.error("wallet create", e.message)));
+
+// بحث برقم المحفظة → الاسم الكامل (لتأكيد المستلم قبل الإرسال)
+exports.walletLookup = onCall({ region: "europe-west1", maxInstances: 60 }, async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
+  await rateLimit("wl:" + req.auth.uid, 40, 600000, "محاولات بحث كثيرة، حاول بعد قليل");
+  const no = normWalletNo(req.data?.no);
+  if (!no) throw new HttpsError("invalid-argument", "رقم محفظة غير صالح");
+  const uid = await uidOfWalletNo(no);
+  if (!uid) throw new HttpsError("not-found", "رقم المحفظة غير موجود");
+  const id = await walletIdentity(uid);
+  return { name: id.name, self: uid === req.auth.uid };
+});
+
+// تحويل بين حسابين: كود الحساب إلزامي + حدود + معاملة ذرّية + منع التكرار
+exports.walletTransfer = onCall({ region: "europe-west1", memory: "512MiB", maxInstances: 60 }, async (req) => {
+  const uid = req.auth?.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "سجّل الدخول");
+  const amount = Number(req.data?.amount);
+  const note = String(req.data?.note || "").trim().slice(0, 60);
+  const idem = String(req.data?.idem || "");
+  if (!Number.isInteger(amount) || amount < WALLET_MIN || amount > WALLET_MAX) throw new HttpsError("invalid-argument", `المبلغ بين ${WALLET_MIN} و${WALLET_MAX} دج`);
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(idem)) throw new HttpsError("invalid-argument", "طلب غير صالح");
+  const toNo = normWalletNo(req.data?.toNo);
+  if (!toNo) throw new HttpsError("invalid-argument", "رقم محفظة المستلم غير صالح");
+  await rateLimit("wt:" + uid, 10, 3600000, "عدد كبير من التحويلات، حاول لاحقاً");
+
+  await pinLockCheck(uid);
+  if (!(await verifyPinFor(uid, req.data?.pin))) { await pinFail(uid); throw new HttpsError("permission-denied", "كود الحساب غير صحيح"); }
+  await pinOkReset(uid);
+
+  const toUid = await uidOfWalletNo(toNo);
+  if (!toUid) throw new HttpsError("not-found", "رقم المحفظة غير موجود");
+  if (toUid === uid) throw new HttpsError("invalid-argument", "لا يمكن التحويل إلى حسابك");
+  const [me, to] = await Promise.all([walletIdentity(uid), walletIdentity(toUid)]);
+  if (me.blocked) throw new HttpsError("permission-denied", "حسابك موقوف حالياً");
+  if (to.blocked) throw new HttpsError("failed-precondition", "حساب المستلم غير متاح حالياً");
+  const myW = await ensureWallet(uid);
+
+  const wS = db.collection("wallets").doc(uid), wR = db.collection("wallets").doc(toUid);
+  const idemRef = db.collection("wallet_idem").doc(uid + "_" + idem);
+  const result = await db.runTransaction(async (tx) => {
+    const [ids, s, r] = await Promise.all([tx.get(idemRef), tx.get(wS), tx.get(wR)]);
+    if (ids.exists) return { ...ids.data().result, repeated: true };
+    if (!s.exists || !r.exists) throw new HttpsError("not-found", "المحفظة غير موجودة");
+    const sd = s.data(), today = dayKeyDZ();
+    const sent = sd.dayKey === today ? (sd.daySent || 0) : 0;
+    if ((sd.balance || 0) < amount) throw new HttpsError("failed-precondition", "رصيدك غير كافٍ");
+    if (sent + amount > WALLET_DAY_MAX) throw new HttpsError("resource-exhausted", `تجاوزت حد التحويل اليومي (${WALLET_DAY_MAX} دج)`);
+    const newS = (sd.balance || 0) - amount, newR = (r.data().balance || 0) + amount;
+    tx.update(wS, { balance: newS, dayKey: today, daySent: sent + amount });
+    tx.update(wR, { balance: newR });
+    const base = { amount, note, createdAt: FV.serverTimestamp() };
+    tx.set(wS.collection("tx").doc(), { ...base, type: "transfer_out", balanceAfter: newS, counterpartyNo: toNo, counterpartyName: to.name });
+    tx.set(wR.collection("tx").doc(), { ...base, type: "transfer_in", balanceAfter: newR, counterpartyNo: myW.no, counterpartyName: me.name });
+    const res = { ok: true, balance: newS, toName: to.name, amount };
+    tx.set(idemRef, { result: res, at: Date.now() });
+    return res;
+  });
+  if (!result.repeated) walletNotify(toUid, "💰 وصلك تحويل", `استلمت ${amount} دج من ${me.name}`);
+  return result;
+});
+
+// ---- للأدمن: بحث برقم المحفظة → الاسم الكامل ----
+exports.adminWalletLookup = onCall({ region: "europe-west1", maxInstances: 20 }, async (req) => {
+  if (!isAdminReq(req)) throw new HttpsError("permission-denied", "غير مصرّح");
+  const no = normWalletNo(req.data?.no);
+  if (!no) throw new HttpsError("invalid-argument", "رقم محفظة غير صالح");
+  const uid = await uidOfWalletNo(no);
+  if (!uid) throw new HttpsError("not-found", "رقم المحفظة غير موجود");
+  await assertWilaya(req, uid);
+  const [id, w] = await Promise.all([walletIdentity(uid), db.collection("wallets").doc(uid).get()]);
+  return { no, uid, name: id.name, phone: id.phone, balance: w.data()?.balance || 0 };
+});
+// ---- للأدمن: شحن (أو تصحيح بالخصم للمدير الرئيسي فقط) ----
+exports.adminWalletTopUp = onCall({ region: "europe-west1", maxInstances: 20 }, async (req) => {
+  if (!isAdminReq(req)) throw new HttpsError("permission-denied", "غير مصرّح");
+  const sup = isSuperReq(req);
+  const kind = req.data?.kind === "debit" ? "debit" : "credit";
+  if (kind === "debit" && !sup) throw new HttpsError("permission-denied", "الخصم للمدير الرئيسي فقط");
+  const amount = Number(req.data?.amount);
+  const max = sup ? WALLET_ADMIN_MAX : WALLET_SUBADMIN_MAX;
+  if (!Number.isInteger(amount) || amount < 1 || amount > max) throw new HttpsError("invalid-argument", `المبلغ بين 1 و${max} دج`);
+  const note = String(req.data?.note || "").trim().slice(0, 80);
+  const idem = String(req.data?.idem || "");
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(idem)) throw new HttpsError("invalid-argument", "طلب غير صالح");
+  const no = normWalletNo(req.data?.no);
+  if (!no) throw new HttpsError("invalid-argument", "رقم محفظة غير صالح");
+  await rateLimit("wa:" + req.auth.uid, 80, 3600000, "عمليات كثيرة، حاول لاحقاً");
+  const uid = await uidOfWalletNo(no);
+  if (!uid) throw new HttpsError("not-found", "رقم المحفظة غير موجود");
+  await assertWilaya(req, uid);
+  const id = await walletIdentity(uid);
+  const who = req.auth.token.email || req.auth.uid;
+  const wref = db.collection("wallets").doc(uid), idemRef = db.collection("wallet_idem").doc("adm_" + req.auth.uid + "_" + idem);
+  const fref = db.collection("admin_float").doc(req.auth.uid);
+  const res = await db.runTransaction(async (tx) => {
+    const [ids, w, fl] = await Promise.all([tx.get(idemRef), tx.get(wref), sup ? Promise.resolve(null) : tx.get(fref)]);
+    if (ids.exists) return { ...ids.data().result, repeated: true };
+    const bal = w.data()?.balance || 0;
+    if (kind === "debit" && bal < amount) throw new HttpsError("failed-precondition", "رصيد الحساب أقل من المبلغ");
+    let floatLeft = null;
+    if (!sup) {
+      // الأدمن الثانوي يشحن من رصيده المحدود الذي منحه إياه المدير الرئيسي
+      const fb = fl.exists ? (fl.data().balance || 0) : 0;
+      if (fb < amount) throw new HttpsError("failed-precondition", `رصيدك لدى الإدارة (${fb} دج) لا يكفي لهذه العملية`);
+      floatLeft = fb - amount;
+      tx.update(fref, { balance: floatLeft, spent: (fl.data().spent || 0) + amount, updatedAt: FV.serverTimestamp() });
+    }
+    const nb = kind === "credit" ? bal + amount : bal - amount;
+    tx.update(wref, { balance: nb });
+    tx.set(wref.collection("tx").doc(), { type: kind === "credit" ? "topup" : "admin_debit", amount, note, by: who, balanceAfter: nb, createdAt: FV.serverTimestamp() });
+    tx.set(db.collection("admin_actions").doc(), { adminName: who, targetId: uid, targetType: "wallet", targetName: id.name, action: kind === "credit" ? "wallet_credit" : "wallet_debit", amount, reason: note, walletNo: no, createdAt: FV.serverTimestamp() });
+    const out = { ok: true, balance: nb, name: id.name, amount, kind, floatLeft };
+    tx.set(idemRef, { result: out, at: Date.now() });
+    return out;
+  });
+  if (!res.repeated && kind === "credit") {
+    walletNotify(uid, "💰 تم شحن محفظتك", `أُضيف ${amount} دج إلى رصيدك`);
+    if (req.data?.chat === true) {
+      try { await topupPost(uid, { from: "system", text: `✅ تم شحن ${amount} دج في محفظتك. رصيدك الآن ${res.balance} دج` }, "user"); } catch (e) {}
+    }
+  }
+  return res;
+});
+
+// ---- المدير الرئيسي يمنح/يسحب رصيداً من حساب أدمن ثانوي (لمحاسبته لاحقاً) ----
+exports.adminFloatGrant = onCall({ region: "europe-west1", maxInstances: 5 }, async (req) => {
+  if (!isSuperReq(req)) throw new HttpsError("permission-denied", "للمدير الرئيسي فقط");
+  const aid = String(req.data?.adminUid || "");
+  if (!/^admin_[A-Za-z0-9_-]{4,40}$/.test(aid)) throw new HttpsError("invalid-argument", "أدمن غير صالح");
+  const delta = Number(req.data?.delta);
+  if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 5000000) throw new HttpsError("invalid-argument", "مبلغ غير صالح");
+  const idem = String(req.data?.idem || "");
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(idem)) throw new HttpsError("invalid-argument", "طلب غير صالح");
+  const note = String(req.data?.note || "").trim().slice(0, 80);
+  const ad = await db.collection("admins").doc(aid.slice(6)).get();
+  if (!ad.exists) throw new HttpsError("not-found", "الأدمن غير موجود");
+  const fref = db.collection("admin_float").doc(aid), iref = db.collection("wallet_idem").doc("flt_" + idem);
+  const out = await db.runTransaction(async (tx) => {
+    const [i, f] = await Promise.all([tx.get(iref), tx.get(fref)]);
+    if (i.exists) return i.data().result;
+    const d = f.exists ? f.data() : { balance: 0, granted: 0, spent: 0 };
+    const nb = (d.balance || 0) + delta;
+    if (nb < 0) throw new HttpsError("failed-precondition", "لا يمكن أن يصبح الرصيد سالباً");
+    tx.set(fref, { balance: nb, granted: (d.granted || 0) + (delta > 0 ? delta : 0), spent: d.spent || 0, name: ad.data().name || "", updatedAt: FV.serverTimestamp() }, { merge: true });
+    tx.set(db.collection("admin_actions").doc(), { adminName: req.auth.token.email || req.auth.uid, targetId: aid, targetType: "admin_float", targetName: ad.data().name || "", action: delta > 0 ? "float_grant" : "float_take", amount: Math.abs(delta), reason: note, createdAt: FV.serverTimestamp() });
+    const r = { ok: true, balance: nb };
+    tx.set(iref, { result: r, at: Date.now() });
+    return r;
+  });
+  return out;
+});
+
+// ============================================================
+// ==========  محادثة طلبات الشحن (مستخدم ↔ الإدارة) ==========
+// ============================================================
+// topup_chats/{uid}            : {name, phone, walletNo, lastText, lastAt, lastFrom, unreadAdmin, unreadUser}
+// topup_chats/{uid}/msgs/{id}  : {from:user|admin|system, text, img?, adminName?, createdAt}
+// الكتابة من الخادم فقط (تحقق + حدّ معدّل + حجم الصورة)؛ القراءة لصاحب المحادثة والأدمن.
+// ---- المسؤولية حسب الولاية: كل أدمن ثانوي مرتبط بولاية أو أكثر (admins/{id}.wilayas) ----
+const normWil = (w) => { const m = String(w || "").match(/^\s*(\d{1,2})/); if (!m) return ""; const n = +m[1]; return n >= 1 && n <= 58 ? String(n).padStart(2, "0") : ""; };
+async function adminsForWilaya(code) {
+  if (!code) return [];
+  const s = await db.collection("admins").where("wilayas", "array-contains", code).limit(60).get();
+  return s.docs.filter((d) => d.data().approved === true).map((d) => "admin_" + d.id);
+}
+async function subAdminWilayas(req) {
+  const d = await db.collection("admins").doc(String(req.auth.uid).replace(/^admin_/, "")).get();
+  if (!d.exists || d.data().approved !== true) return [];
+  return (d.data().wilayas || []).map(normWil).filter(Boolean);
+}
+async function userWilaya(uid) {
+  const [t, d] = await Promise.all([db.collection("topup_chats").doc(uid).get(), db.collection("drivers").doc(uid).get()]);
+  return normWil(t.exists ? t.data().wilaya : "") || normWil(d.exists ? d.data().wilaya : "");
+}
+// المدير الرئيسي: الجميع. الأدمن الثانوي: فقط مستخدمو ولاياته.
+async function assertWilaya(req, uid) {
+  if (isSuperReq(req)) return;
+  const [mine, w] = await Promise.all([subAdminWilayas(req), userWilaya(uid)]);
+  if (!w) throw new HttpsError("permission-denied", "لم يحدّد هذا المستخدم ولايته بعد — يتولاه المدير الرئيسي");
+  if (!mine.includes(w)) throw new HttpsError("permission-denied", "هذا المستخدم خارج الولايات المسؤول عنها");
+}
+async function topupPost(uid, m, toward) {
+  const tref = db.collection("topup_chats").doc(uid);
+  const mref = tref.collection("msgs").doc();
+  const text = String(m.text || "").trim().slice(0, 600);
+  const img = m.img ? String(m.img) : "";
+  const doc = { from: m.from, text, createdAt: FV.serverTimestamp() };
+  if (img) doc.img = img;
+  if (m.adminName) doc.adminName = String(m.adminName).slice(0, 60);
+  await mref.set(doc);
+  const lastText = text || (img ? "📷 صورة" : "");
+  const upd = { lastText: lastText.slice(0, 80), lastAt: FV.serverTimestamp(), lastFrom: m.from };
+  if (toward === "admin") upd.unreadAdmin = FV.increment(1); else upd.unreadUser = FV.increment(1);
+  await tref.set(upd, { merge: true });
+  return mref.id;
+}
+exports.topupSend = onCall({ region: "europe-west1", memory: "256MiB", maxInstances: 30 }, async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
+  const uid = req.auth.uid;
+  if (uid.startsWith("admin_")) throw new HttpsError("permission-denied", "غير مسموح");
+  await rateLimit("tp:" + uid, 40, 3600000, "رسائل كثيرة، حاول لاحقاً");
+  const text = String(req.data?.text || "").trim();
+  const img = req.data?.imageB64 ? String(req.data.imageB64) : "";
+  if (!text && !img) throw new HttpsError("invalid-argument", "اكتب رسالة أو أرفق صورة");
+  if (img && (!/^data:image\/(jpeg|png|webp);base64,/.test(img) || img.length > 200000)) throw new HttpsError("invalid-argument", "صورة غير صالحة أو كبيرة");
+  const [w, id, cur] = await Promise.all([ensureWallet(uid), walletIdentity(uid), userWilaya(uid)]);
+  const wil = normWil(req.data?.wilaya) || cur;
+  if (!wil) throw new HttpsError("invalid-argument", "اختر ولايتك أولاً");
+  const admins = await adminsForWilaya(wil);
+  await db.collection("topup_chats").doc(uid).set({ uid, name: id.name, phone: id.phone, walletNo: w.no, wilaya: wil, admins }, { merge: true });
+  const mid = await topupPost(uid, { from: "user", text, img }, "admin");
+  return { ok: true, id: mid };
+});
+exports.topupAdminSend = onCall({ region: "europe-west1", memory: "256MiB", maxInstances: 20 }, async (req) => {
+  if (!isAdminReq(req)) throw new HttpsError("permission-denied", "غير مصرّح");
+  await rateLimit("tpa:" + req.auth.uid, 300, 3600000, "رسائل كثيرة");
+  const uid = String(req.data?.uid || "");
+  if (!uid || uid.startsWith("admin_") || uid.length > 128) throw new HttpsError("invalid-argument", "مستخدم غير صالح");
+  const text = String(req.data?.text || "").trim();
+  const img = req.data?.imageB64 ? String(req.data.imageB64) : "";
+  if (!text && !img) throw new HttpsError("invalid-argument", "اكتب رسالة");
+  if (img && (!/^data:image\/(jpeg|png|webp);base64,/.test(img) || img.length > 200000)) throw new HttpsError("invalid-argument", "صورة غير صالحة");
+  const t = await db.collection("topup_chats").doc(uid).get();
+  if (!t.exists) throw new HttpsError("not-found", "لا توجد محادثة");
+  await assertWilaya(req, uid);
+  await topupPost(uid, { from: "admin", text, img, adminName: "الإدارة" }, "user");
+  walletNotify(uid, "💬 رد من الإدارة", text ? text.slice(0, 90) : "📷 صورة");
+  return { ok: true };
+});
+exports.topupRead = onCall({ region: "europe-west1", maxInstances: 30 }, async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
+  const asAdmin = isAdminReq(req);
+  const uid = asAdmin ? String(req.data?.uid || "") : req.auth.uid;
+  if (!uid) throw new HttpsError("invalid-argument", "مستخدم غير صالح");
+  const ref = db.collection("topup_chats").doc(uid);
+  if (!(await ref.get()).exists) return { ok: true };
+  if (asAdmin) await assertWilaya(req, uid);
+  await ref.set(asAdmin ? { unreadAdmin: 0 } : { unreadUser: 0 }, { merge: true });
+  return { ok: true };
+});
+// ---- للمدير الرئيسي: إنشاء أرقام محافظ للحسابات القديمة (دفعات) ----
+exports.adminWalletBackfill = onCall({ region: "europe-west1", timeoutSeconds: 300, maxInstances: 2 }, async (req) => {
+  if (!isSuperReq(req)) throw new HttpsError("permission-denied", "للمدير الرئيسي فقط");
+  const col = req.data?.col === "drivers" ? "drivers" : "passengers";
+  let q = db.collection(col).orderBy(admin.firestore.FieldPath.documentId()).limit(200);
+  if (req.data?.after) q = q.startAfter(String(req.data.after));
+  const snap = await q.get();
+  let made = 0;
+  for (const d of snap.docs) { const had = (await db.collection("wallets").doc(d.id).get()).exists; if (!had) { await ensureWallet(d.id); made++; } }
+  return { done: snap.size < 200, last: snap.docs.length ? snap.docs[snap.docs.length - 1].id : null, made, scanned: snap.size };
+});
+
+// ============================================================
+// ==========  إشعارات الأدمن الجماعية (نص / صورة / فيديو)  =====
+// ============================================================
+// announcements/{id}        : للجميع/الركاب/السائقين (يقرؤها كل مسجّل، تُعرض داخل التطبيق)
+// users_inbox/{uid}/msgs/{id}: لقائمة محددة (خاصة بصاحبها)
+// announcement_media/{id}   : صورة مضغوطة (base64)
+// broadcast_jobs/{id}       : مهمة الإرسال (خادم) → trigger يرسل FCM على دفعات
+const isHttps = (u) => { try { return new URL(String(u)).protocol === "https:"; } catch (e) { return false; } };
+exports.adminBroadcast = onCall({ region: "europe-west1", memory: "512MiB", timeoutSeconds: 120, maxInstances: 5 }, async (req) => {
+  if (!isSuperReq(req)) throw new HttpsError("permission-denied", "للمدير الرئيسي فقط");
+  await rateLimit("bc:" + req.auth.uid, 30, 3600000, "إرسالات كثيرة، حاول لاحقاً");
+  const title = String(req.data?.title || "").trim().slice(0, 80);
+  const body = String(req.data?.body || "").trim().slice(0, 500);
+  if (!title && !body) throw new HttpsError("invalid-argument", "اكتب عنواناً أو نصاً");
+  const audience = ["all", "passengers", "drivers", "list"].includes(req.data?.audience) ? req.data.audience : null;
+  if (!audience) throw new HttpsError("invalid-argument", "اختر الفئة");
+  const videoUrl = req.data?.videoUrl ? String(req.data.videoUrl).trim() : "";
+  if (videoUrl && !isHttps(videoUrl)) throw new HttpsError("invalid-argument", "رابط الفيديو يجب أن يبدأ بـ https");
+  const img = req.data?.imageB64 ? String(req.data.imageB64) : "";
+  if (img && (!img.startsWith("data:image/") || img.length > 120000)) throw new HttpsError("invalid-argument", "صورة غير صالحة أو كبيرة");
+
+  let uids = null, unresolved = [];
+  if (audience === "list") {
+    const entries = [...new Set((Array.isArray(req.data?.entries) ? req.data.entries : []).map((x) => String(x).trim()).filter(Boolean))].slice(0, 500);
+    if (!entries.length) throw new HttpsError("invalid-argument", "أضف أرقام هواتف أو أرقام محافظ");
+    const set = new Set();
+    const phones = [];
+    for (const e of entries) {
+      const no = normWalletNo(e);
+      if (no) { const u = await uidOfWalletNo(no); if (u) set.add(u); else unresolved.push(e); continue; }
+      const ph = normalizePhone(e);
+      if (ph) phones.push({ e, ph }); else unresolved.push(e);
+    }
+    for (let i = 0; i < phones.length; i += 100) {
+      const chunk = phones.slice(i, i + 100);
+      const r = await admin.auth().getUsers(chunk.map((x) => ({ phoneNumber: x.ph })));
+      r.users.forEach((u) => set.add(u.uid));
+      r.notFound.forEach((n) => unresolved.push(n.phoneNumber));
+    }
+    uids = [...set];
+    if (!uids.length) throw new HttpsError("not-found", "لم يُعثر على أي حساب من القائمة");
+  }
+
+  const ref = db.collection("broadcast_jobs").doc();
+  const id = ref.id, ts = FV.serverTimestamp();
+  const content = { title, body, videoUrl: videoUrl || null, hasImage: !!img, createdAt: ts };
+  if (img) await db.collection("announcement_media").doc(id).set({ img });
+  if (audience === "list") {
+    for (let i = 0; i < uids.length; i += 400) {
+      const b = db.batch();
+      uids.slice(i, i + 400).forEach((u) => b.set(db.collection("users_inbox").doc(u).collection("msgs").doc(id), content));
+      await b.commit();
+    }
+  } else {
+    await db.collection("announcements").doc(id).set({ ...content, audience });
+  }
+  await ref.set({ audience, title, body, uids: uids || null, status: "queued", sent: 0, failed: 0, createdBy: req.auth.token.email || req.auth.uid, createdAt: ts });
+  return { id, targeted: uids ? uids.length : null, unresolved };
+});
+
+exports.runBroadcast = functions.runWith({ timeoutSeconds: 540, memory: "1GB", maxInstances: 3 }).firestore
+  .document("broadcast_jobs/{id}").onCreate(async (snap, ctx) => {
+    const job = snap.data(), id = ctx.params.id, ref = snap.ref;
+    const t0 = Date.now();
+    await ref.update({ status: "sending", startedAt: FV.serverTimestamp() });
+    let sent = 0, failed = 0;
+    const push = async (tokens) => {
+      if (!tokens.length) return;
+      const r = await messaging.sendEachForMulticast({
+        tokens,
+        notification: { title: job.title || "AL-BURAQ", body: job.body || "" },
+        data: { type: "announcement", annId: id, screen: "home" },
+        android: { priority: "high", notification: { channelId: "alburaq_channel", sound: "default", icon: "ic_notification" } },
+        webpush: { notification: { icon: "/logo192.png", badge: "/logo192.png" }, fcmOptions: { link: "https://alburaqtaxi.com" } },
+      });
+      sent += r.successCount; failed += r.failureCount;
+    };
+    try {
+      if (job.uids) {
+        const toks = new Set();
+        for (let i = 0; i < job.uids.length; i += 200) {
+          const refs = [];
+          job.uids.slice(i, i + 200).forEach((u) => { refs.push(db.collection("drivers").doc(u), db.collection("passengers").doc(u)); });
+          (await db.getAll(...refs)).forEach((s) => { const t = s.exists && s.data().fcmToken; if (t) toks.add(t); });
+        }
+        const all = [...toks];
+        for (let i = 0; i < all.length; i += 500) await push(all.slice(i, i + 500));
+      } else {
+        const cols = job.audience === "passengers" ? ["passengers"] : job.audience === "drivers" ? ["drivers"] : ["passengers", "drivers"];
+        for (const col of cols) {
+          let last = null;
+          for (;;) {
+            if (Date.now() - t0 > 500000) { await ref.update({ status: "partial", sent, failed, note: "انتهى الوقت قبل إكمال كل المستخدمين" }); return; }
+            let q = db.collection(col).orderBy("fcmToken").select("fcmToken").limit(500);
+            if (last) q = q.startAfter(last);
+            const page = await q.get();
+            if (page.empty) break;
+            await push(page.docs.map((d) => d.data().fcmToken).filter(Boolean));
+            last = page.docs[page.docs.length - 1];
+            if (page.size < 500) break;
+          }
+        }
+      }
+      await ref.update({ status: "done", sent, failed, finishedAt: FV.serverTimestamp() });
+    } catch (e) {
+      console.error("broadcast failed", e);
+      await ref.update({ status: "error", sent, failed, error: String(e.message || e).slice(0, 200) });
+    }
+  });
