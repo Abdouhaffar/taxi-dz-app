@@ -503,6 +503,13 @@ const SMSSAK_VERIFY_URLS = [
   "https://verifyotp-47lvvvrp4a-uc.a.run.app",
   "https://verifyotp-471vvvrp4a-uc.a.run.app",
 ];
+// واتساب (4 دج للرسالة مقابل 8 دج لـ SMS) — إرسال فقط، بلا نقطة تحقق: نولّد الرمز ونتحقق منه نحن
+const SMSSAK_WA_URLS = [
+  "https://sendwhatsappmessage-47lvvvrp4a-uc.a.run.app",
+  "https://sendwhatsappmessage-471vvvrp4a-uc.a.run.app",
+];
+const WA_TEMPLATES = { ar: "smssak_otp_ar", fr: "smssak_otp_fr", en: "smssak_otp" }; // قوالب Authentication معتمدة
+const WA_CODE_TTL_MS = 5 * 60 * 1000;
 // صيغة الرقم المرسل إلى smssak: "local" = 0XXXXXXXXX ، "nozero" = XXXXXXXXX ، "intl" = +213XXXXXXXXX
 const SMSSAK_PHONE_FORMAT = "local";
 function toSmssakPhone(e164) {
@@ -714,7 +721,7 @@ exports.checkPhoneRegistered = onCall(
   }
 );
 
-// ===== إرسال رمز التحقق (SMS عبر smssak) =====
+// ===== إرسال رمز التحقق (SMS عبر smssak؛ واتساب عند تفعيله) =====
 exports.sendOtpTwilio = onCall(
   { region: OTP_REGION, secrets: [SMSSAK_KEY, SMSSAK_PROJECT_ID], maxInstances: 60, minInstances: WARM },
   async (request) => {
@@ -722,6 +729,10 @@ exports.sendOtpTwilio = onCall(
     if (!phone) {
       throw new HttpsError("invalid-argument", "رقم هاتف غير صحيح");
     }
+
+    // قناة الإرسال التي اختارها المستخدم: sms (افتراضي) أو whatsapp
+    const channel = request.data?.channel === "whatsapp" ? "whatsapp" : "sms";
+    const waLang = ["ar", "fr", "en"].includes(request.data?.lang) ? request.data.lang : "ar";
 
     // تحقق من القفل المؤقت (5 محاولات خاطئة → قفل 24 ساعة)
     const attemptsRef = admin.firestore().collection("otp_attempts").doc(phone);
@@ -736,7 +747,30 @@ exports.sendOtpTwilio = onCall(
     await rateLimit("otp:" + phone, 3, 3600000, "تجاوزت عدد الرموز المسموح، حاول بعد ساعة");
     await rateLimit("otpip:" + clientIp(request), 300, 3600000, "طلبات كثيرة من هذا الاتصال، حاول لاحقاً");
 
+    const codeRef = admin.firestore().collection("otp_codes").doc(phone);
+    // واتساب أولاً: نولّد رمزاً من 4 أرقام ونحفظ بصمته فقط. إن فشل الإرسال نكمل بـ SMS تلقائياً
+    if (channel === "whatsapp") {
+      try {
+        const nodeCrypto = require("crypto");
+        const code = String(nodeCrypto.randomInt(0, 10000)).padStart(4, "0");
+        const salt = nodeCrypto.randomBytes(8).toString("hex");
+        const hash = nodeCrypto.createHash("sha256").update(salt + ":" + phone + ":" + code).digest("hex");
+        const r = await smssakPost(SMSSAK_WA_URLS, {
+          country: "DZ",
+          phone: toSmssakPhone(phone),
+          projectId: SMSSAK_PROJECT_ID.value(),
+          templateName: WA_TEMPLATES[waLang],
+          parameters: [code],
+        });
+        if (!r.ok) throw new Error("wa " + r.status + " " + r.text);
+        await codeRef.set({ salt, hash, expiresAt: Date.now() + WA_CODE_TTL_MS });
+        return { success: true, channel: "whatsapp" };
+      } catch (e) {
+        console.error("whatsapp send failed, fallback to SMS:", e?.message || e);
+      }
+    }
     try {
+      await codeRef.delete().catch(() => {}); // رمز واتساب قديم لا يجب أن يبقى صالحاً بعد إرسال SMS
       const r = await smssakPost(SMSSAK_SEND_URLS, {
         country: "dz",
         projectId: SMSSAK_PROJECT_ID.value(),
@@ -746,7 +780,7 @@ exports.sendOtpTwilio = onCall(
         console.error("smssak send failed:", r.status, r.text);
         throw new Error("smssak " + r.status);
       }
-      return { success: true };
+      return { success: true, channel: "sms", fallback: channel === "whatsapp" };
     } catch (e) {
       console.error("smssak send error:", e);
       throw new HttpsError("internal", "فشل إرسال رمز التحقق");
@@ -773,7 +807,18 @@ exports.verifyOtpTwilio = onCall(
     }
 
     let approved = false;
-    try {
+    // رمز واتساب محفوظ عندنا (بصمة فقط)؟ نتحقق منه محلياً، وإلا نسأل smssak
+    const codeRef = admin.firestore().collection("otp_codes").doc(phone);
+    const codeSnap = await codeRef.get();
+    let waDoc = codeSnap.exists ? codeSnap.data() : null;
+    if (waDoc && Number(waDoc.expiresAt || 0) < Date.now()) { await codeRef.delete().catch(() => {}); waDoc = null; }
+    if (waDoc) {
+      const nodeCrypto = require("crypto");
+      const h = nodeCrypto.createHash("sha256").update(waDoc.salt + ":" + phone + ":" + String(code)).digest("hex");
+      const A = Buffer.from(h), B = Buffer.from(String(waDoc.hash));
+      approved = A.length === B.length && nodeCrypto.timingSafeEqual(A, B);
+      if (approved) await codeRef.delete().catch(() => {}); // يُستعمل مرة واحدة
+    } else try {
       const r = await smssakPost(SMSSAK_VERIFY_URLS, {
         country: "dz",
         phone: toSmssakPhone(phone),
