@@ -5,6 +5,8 @@ import AdminApp from "./Admin";
 import { TrackPage } from "./TripKit";
 import { LegalPage } from "./Legal";
 import { installErrorLogger } from "./ErrorLog";
+import { initAppCheck } from "./AppCheck";
+initAppCheck();
 installErrorLogger();
 
 // تسجيل مبكر لـ service worker الخاص بالإشعارات (FCM)
