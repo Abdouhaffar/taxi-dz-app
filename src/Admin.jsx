@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import WILAYAS from "./wilayas.json";
+import { WalletAdmin, BroadcastAdmin, TopupAdmin } from "./AdminExtras";
 import { searchUsersRemote, DashboardPro, LiveOps, RidesPanel, SafetyPanel, GlobalSearch, PricingPanel, RegionsPanel, PromosPanel, MissionsAdmin, AdsAdmin, ComplaintsPro, AccountsPanel, adminProStyles, useIsMobile } from "./AdminPro";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, signInWithCustomToken, sendPasswordResetEmail, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "firebase/auth";
@@ -271,6 +273,9 @@ function Sidebar({ tab, setTab, admin, onLogout, counts, isMobile, open, onClose
     { id: "accounts", icon: "⛔", label: "الحسابات والإيقاف" },
     { id: "promos", icon: "🎟️", label: "العروض والخصومات" },
     { id: "ads", icon: "📢", label: "الإعلانات" },
+    { id: "topups", icon: "🧾", label: "طلبات الشحن", badge: counts.unreadTopups },
+    { id: "wallets", icon: "💳", label: "المحافظ والشحن" },
+    { id: "broadcast", icon: "🔔", label: "إشعارات للمستخدمين" },
     { id: "reports", icon: "📈", label: "التقارير" },
     { id: "analytics", icon: "💹", label: "التحليلات" },
     { id: "complaints", icon: "🚨", label: "التبليغات", badge: counts.pendingReports },
@@ -685,6 +690,12 @@ function AdminsPanel({ admins, currentAdmin }) {
     catch (e) { showErr(e, "قبول الأدمن"); }
   };
 
+  const [openW, setOpenW] = useState(null);
+  const toggleWil = async (a, code) => {
+    const cur = Array.isArray(a.wilayas) ? a.wilayas : [];
+    const next = cur.includes(code) ? cur.filter(x => x !== code) : [...cur, code].sort();
+    try { await updateDoc(doc(db, "admins", a.id), { wilayas: next }); } catch (e) { showErr(e, "تحديد ولايات الأدمن"); }
+  };
   const deleteAdmin = async (id) => {
     if (!window.confirm("حذف هذا الأدمن؟")) return;
     try { await deleteDoc(doc(db, "admins", id)); } catch (e) { showErr(e, "حذف الأدمن"); }
@@ -741,7 +752,8 @@ function AdminsPanel({ admins, currentAdmin }) {
         </div>
         {admins.length === 0 && <div style={{ textAlign: "center", padding: 30, color: C.textMuted, fontSize: 13 }}>لا يوجد أدمنات ثانويون بعد</div>}
         {admins.map(a => (
-          <div key={a.id} style={{ display: "grid", gridTemplateColumns: "2fr 2fr 1fr 1fr", padding: "14px 16px", borderBottom: `1px solid ${C.border}`, alignItems: "center" }}>
+          <div key={a.id} style={{ borderBottom: `1px solid ${C.border}` }}>
+          <div style={{ display: "grid", gridTemplateColumns: "2fr 2fr 1fr 1fr", padding: "14px 16px", alignItems: "center" }}>
             <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
               <Avatar name={a.name} size={36} />
               <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{a.name}</div>
@@ -752,6 +764,19 @@ function AdminsPanel({ admins, currentAdmin }) {
               {!a.approved && <Btn small color={C.green} onClick={() => approveAdmin(a.id)}>قبول</Btn>}
               <Btn small color={C.red} outline onClick={() => deleteAdmin(a.id)}>🗑️</Btn>
             </div>
+          </div>
+          <div style={{ padding: "0 16px 12px" }}>
+            <Btn small color={C.blue || C.orange} outline onClick={() => setOpenW(openW === a.id ? null : a.id)}>🗺️ الولايات المسؤول عنها ({(a.wilayas || []).length})</Btn>
+            {!(a.wilayas || []).length && <span style={{ fontSize: 11, color: C.textMuted, marginInlineStart: 8 }}>لم تُحدَّد — لن يصله أي طلب شحن</span>}
+            {openW === a.id && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(130px,1fr))", gap: 6, marginTop: 10 }}>
+                {WILAYAS.map(w => { const on = (a.wilayas || []).includes(w.c); return (
+                  <label key={w.c} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, color: C.text, background: on ? C.green + "22" : "transparent", border: `1px solid ${on ? C.green : C.border}`, borderRadius: 8, padding: "5px 8px", cursor: "pointer" }}>
+                    <input type="checkbox" checked={on} onChange={() => toggleWil(a, w.c)} /> {w.c} {w.n}
+                  </label>); })}
+              </div>
+            )}
+          </div>
           </div>
         ))}
       </div>
@@ -1290,6 +1315,13 @@ export default function AdminApp() {
   const [drivers, setDrivers] = useState([]);
   const [passengers, setPassengers] = useState([]);
   const [admins, setAdmins] = useState([]);
+  const [topupThreads, setTopupThreads] = useState([]);
+  const unreadTopups = topupThreads.filter(t => (t.unreadAdmin || 0) > 0).length;
+  const prevUnread = useRef(0);
+  useEffect(() => {
+    if (unreadTopups > prevUnread.current) { try { const c = new (window.AudioContext || window.webkitAudioContext)(); const o = c.createOscillator(); o.frequency.value = 880; o.connect(c.destination); o.start(); setTimeout(() => { o.stop(); c.close(); }, 350); } catch (e) {} }
+    prevUnread.current = unreadTopups;
+  }, [unreadTopups]);
   const [reports, setReports] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [sos, setSos] = useState([]);
@@ -1334,7 +1366,11 @@ export default function AdminApp() {
     const u4 = onSnapshot(query(collection(db, "reports"), limit(300)), snap => setReports(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
     const u5 = onSnapshot(query(collection(db, "bookings"), orderBy("createdAt", "desc"), limit(300)), snap => setBookings(snap.docs.map(d => ({ id: d.id, ...d.data() }))), err("الرحلات"));
     const u6 = onSnapshot(query(collection(db, "sos_alerts"), limit(100)), snap => setSos(snap.docs.map(d => ({ id: d.id, ...d.data() }))), () => {});
-    return () => { u1a(); u1b(); u1c(); u2(); u3(); u4(); u5(); u6(); };
+    const tq = admin.role === "super"
+      ? query(collection(db, "topup_chats"), orderBy("lastAt", "desc"), limit(60))
+      : query(collection(db, "topup_chats"), where("admins", "array-contains", "admin_" + admin.id), limit(100));
+    const u7 = onSnapshot(tq, snap => setTopupThreads(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((x, y) => (y.lastAt?.toMillis?.() || 0) - (x.lastAt?.toMillis?.() || 0))), () => {});
+    return () => { u1a(); u1b(); u1c(); u2(); u3(); u4(); u5(); u6(); u7(); };
   }, [admin]);
 
   // انتهاء صلاحية التحقق الثنائي (12 ساعة): نعيد المدير الرئيسي لشاشة الدخول بدل أن تختفي البيانات
@@ -1363,6 +1399,7 @@ export default function AdminApp() {
     pendingReports: reports.filter(r => r.status === "pending").length,
     openSos: sos.filter(x => !x.resolved).length,
     pendingSubscriptions: drivers.filter(d => d.subscriptionRequest?.status === "pending").length,
+    unreadTopups,
   };
 
   return (
@@ -1386,6 +1423,9 @@ export default function AdminApp() {
         {tab === "regions" && <RegionsPanel db={db} adminName={admin.name} canEdit={admin.role === "super"} />}
         {tab === "missions" && <MissionsAdmin db={db} canEdit={admin.role === "super"} />}
         {tab === "promos" && <PromosPanel db={db} canEdit={admin.role === "super"} />}
+        {tab === "topups" && <TopupAdmin db={db} call={fnCall} isSuper={admin.role === "super"} adminUid={admin.id ? "admin_" + admin.id : ""} adminName={admin.name} admins={admins} threads={topupThreads} />}
+        {tab === "wallets" && <WalletAdmin db={db} call={fnCall} isSuper={admin.role === "super"} adminName={admin.name} adminUid={admin.id ? "admin_" + admin.id : ""} />}
+        {tab === "broadcast" && <BroadcastAdmin db={db} call={fnCall} isSuper={admin.role === "super"} />}
         {tab === "ads" && <AdsAdmin db={db} canEdit={admin.role === "super"} adminName={admin.name} />}
         {tab === "safety" && <SafetyPanel sos={sos} db={db} isMobile={isMobile} />}
         {tab === "drivers" && <DriversPanel drivers={drivers} isSuperAdmin={admin.role === "super"} stats={stats} />}
