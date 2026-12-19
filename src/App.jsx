@@ -11,6 +11,8 @@ const LegalOverlay = (p) => (LegalMod.LegalOverlay ? <LegalMod.LegalOverlay {...
 const OfflineBanner = (p) => (LegalMod.OfflineBanner ? <LegalMod.OfflineBanner {...p} /> : null);
 import { useRegions, wilayaOf, isEnabled } from "./Wilayas";
 import { AdSlot } from "./Ads";
+import { MoneyWallet } from "./Wallet";
+import { AnnouncementGate } from "./Announcements";
 import { SharedModeBox, SharedTripPicker, SharedTripScreen, ActiveSharedBanner, createSharedBooking, joinTrip } from "./SharedTrips";
 import { useSingleSession, KickedScreen, PermissionGate, clearDeviceClaim } from "./DeviceGuard";
 import {
@@ -556,6 +558,8 @@ function WalletScreen({ userId, passengerData, lang, onBack }) {
         <BackBtn onBack={onBack} />
         <div style={{ fontWeight:800,fontSize:18,color:C.text }}>{t.wallet}</div>
       </div>
+
+      <MoneyWallet uid={userId} C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} />
 
       {/* Points card */}
       <div style={{ margin:"0 20px 14px",background:C.brand,borderRadius:24,padding:24,color:"#fff",position:"relative",overflow:"hidden" }}>
@@ -1303,6 +1307,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
               style={{ background:"#25D366",border:"none",borderRadius:16,padding:"16px 14px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:16,cursor:"pointer",opacity:loading?0.7:1,display:"flex",alignItems:"center",justifyContent:"center",gap:10 }}>
               <span style={{ fontSize:20 }}>🟢</span>
               {lang==="ar"?"رمز واتساب":lang==="fr"?"Code WhatsApp":"WhatsApp code"}
+              <span style={{ fontSize:11,fontWeight:700,background:"#ffffff33",borderRadius:8,padding:"2px 8px" }}>{lang==="ar"?"الأسرع":lang==="fr"?"Recommandé":"Recommended"}</span>
             </button>
             <button onClick={()=>sendOTP(chanPhone,"sms")} disabled={loading}
               style={{ background:C.dark,border:"none",borderRadius:16,padding:"16px 14px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:16,cursor:"pointer",opacity:loading?0.7:1,display:"flex",alignItems:"center",justifyContent:"center",gap:10 }}>
@@ -2265,6 +2270,7 @@ export default function App() {
       {screen==="auth"&&<div style={{ position:"fixed",bottom:22,left:0,right:0,zIndex:5 }}><LegalLinks lang={lang} /></div>}
       {screen==="welcome"&&<WelcomeScreen onSelect={r=>{setRole(r);setScreen("auth");}} lang={lang} setLang={changeLang} />}
       {screen==="auth"&&<AuthForm role={role} onSuccess={handleAuthSuccess} onBack={()=>{setRole(null);setScreen("welcome");}} lang={lang} setLang={changeLang} resetGuardRef={resetGuardRef} />}
+      {screen==="app"&&role&&user?.uid&&<AnnouncementGate uid={user.uid} role={role} C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} />}
       {screen==="app"&&role==="passenger"&&<PassengerApp onLogout={handleLogout} user={user} lang={lang} setLang={changeLang} />}
       {screen==="app"&&role==="driver"&&<Suspense fallback={<div style={{ minHeight:"100vh",background:C.bg }} />}><DriverDashboard user={user} onLogout={handleLogout} /></Suspense>}
     </div>
