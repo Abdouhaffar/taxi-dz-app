@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import WILAYAS from "./wilayas.json";
-import { WalletAdmin, BroadcastAdmin, TopupAdmin } from "./AdminExtras";
+import { WalletAdmin, BroadcastAdmin, TopupAdmin, AdminPush } from "./AdminExtras";
 import { searchUsersRemote, DashboardPro, LiveOps, RidesPanel, SafetyPanel, GlobalSearch, PricingPanel, RegionsPanel, PromosPanel, MissionsAdmin, AdsAdmin, ComplaintsPro, AccountsPanel, adminProStyles, useIsMobile } from "./AdminPro";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, signInWithCustomToken, sendPasswordResetEmail, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "firebase/auth";
@@ -1423,6 +1423,7 @@ export default function AdminApp() {
         {tab === "regions" && <RegionsPanel db={db} adminName={admin.name} canEdit={admin.role === "super"} />}
         {tab === "missions" && <MissionsAdmin db={db} canEdit={admin.role === "super"} />}
         {tab === "promos" && <PromosPanel db={db} canEdit={admin.role === "super"} />}
+        <AdminPush call={fnCall} />
         {tab === "topups" && <TopupAdmin db={db} call={fnCall} isSuper={admin.role === "super"} adminUid={admin.id ? "admin_" + admin.id : ""} adminName={admin.name} admins={admins} threads={topupThreads} />}
         {tab === "wallets" && <WalletAdmin db={db} call={fnCall} isSuper={admin.role === "super"} adminName={admin.name} adminUid={admin.id ? "admin_" + admin.id : ""} />}
         {tab === "broadcast" && <BroadcastAdmin db={db} call={fnCall} isSuper={admin.role === "super"} />}
