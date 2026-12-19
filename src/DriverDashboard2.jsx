@@ -13,6 +13,7 @@ import * as LegalMod from "./Legal";
 const LegalLinks = (p) => (LegalMod.LegalLinks ? <LegalMod.LegalLinks {...p} /> : null);
 import { useRegions, isEnabled, codeOfLabel } from "./Wilayas";
 import { DriverSharedHub } from "./SharedTrips";
+import { MoneyWallet } from "./Wallet";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
 import { EarningsPro, MissionsScreen, DemandMap } from "./DriverFinance";
@@ -985,6 +986,8 @@ function DriverWalletScreen({ uid, driverData, onBack, onOpenEarnings }) {
         <button onClick={onBack} style={{ width:42,height:42,borderRadius:"50%",background:C.card,border:`1px solid ${C.border}`,color:C.text,cursor:"pointer",fontSize:18 }}>→</button>
         <div style={{ fontWeight:800,fontSize:18,color:C.text }}>💰 المحفظة والإحالة</div>
       </div>
+
+      <MoneyWallet uid={uid} C={C} lang="ar" />
 
       <div style={{ margin:"0 20px 14px",background:`linear-gradient(135deg,${C.greenLight},${C.card})`,border:`1px solid ${C.border}`,borderRadius:24,padding:24,position:"relative",overflow:"hidden" }}>
         <div style={{ position:"absolute",top:-24,left:-24,width:120,height:120,borderRadius:"50%",background:(C.green+"33") }} />
