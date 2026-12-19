@@ -298,7 +298,7 @@ export function DriverSharedHub({ user, driverData, regions, estimate, onBack })
 
 function DriverTripCard({ t, T, card, btn, busy, run }) {
   const [ps, setPs] = useState([]);
-  useEffect(() => onSnapshot(query(collection(db, "bookings"), where("tripId", "==", t.id)), (s) => setPs(s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => ["shared_booked", "shared_started", "completed"].includes(b.status))), () => {}), [t.id]);
+  useEffect(() => onSnapshot(query(collection(db, "bookings"), where("tripId", "==", t.id), where("driverId", "==", t.driverId || "_")), (s) => setPs(s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => ["shared_booked", "shared_started", "completed"].includes(b.status))), () => {}), [t.id]);
   const n = t.status === "started" ? t.finalPassengers : t.seatsTaken;
   const price = t.status === "started" ? t.finalPrice : sharedPrice(t.baseTotal, Math.max(1, n), t.uplift ?? 20);
   const start = () => {
