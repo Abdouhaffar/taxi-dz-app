@@ -681,7 +681,7 @@ function TaxiMap({ origin, destination, showDrivers, height=220, onMapClick, pic
   const [nearbyDrivers,setNearbyDrivers]=useState([]);
   const mapRef=useRef(null);
   useEffect(()=>{ navigator.geolocation?.getCurrentPosition(p=>setUserLocation({lat:p.coords.latitude,lng:p.coords.longitude}),()=>{}); },[]);
-  useEffect(()=>{ if(!showDrivers) return; const u=onSnapshot(query(collection(db,"drivers"),where("isOnline","==",true),where("verificationStatus","==","approved")),s=>setNearbyDrivers(s.docs.filter(d=>d.data().isOnline&&d.data().verificationStatus==="approved"&&d.data().location).map(d=>({id:d.id,...d.data()})))); return()=>u(); },[showDrivers]);
+  useEffect(()=>{ if(!showDrivers) return; const u=onSnapshot(query(collection(db,"drivers"),where("isOnline","==",true),where("verificationStatus","==","approved"),limit(100)),s=>setNearbyDrivers(s.docs.filter(d=>d.data().isOnline&&d.data().verificationStatus==="approved"&&d.data().location).map(d=>({id:d.id,...d.data()})))); return()=>u(); },[showDrivers]);
   useEffect(()=>{ if(!origin||!destination){setDirections(null);return;} new window.google.maps.DirectionsService().route({origin,destination,travelMode:"DRIVING"},(r,s)=>{if(s==="OK")setDirections(r);}); },[origin,destination]);
   const onLoad=useCallback(m=>{mapRef.current=m;},[]);
   const makeMarker=(emoji,color)=>"data:image/svg+xml;charset=UTF-8,"+encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><circle cx='20' cy='20' r='18' fill='${color}' stroke='white' stroke-width='3'/><text x='20' y='27' text-anchor='middle' font-size='18'>${emoji}</text></svg>`);
@@ -1768,20 +1768,7 @@ function PassengerApp({ onLogout, user, lang, setLang }) {
       driverArrivedNotified.current=false;destNearNotified.current=false;tripEndedHandled.current=false;
       setBookingId(ref.id);
       setBooking({originPlace,destPlace,originText,destText,rideType,price,distanceKm,passengerPhone,passengerName,rideCode,id:ref.id});setShareToken(null);setShowShare(false);
-      const snap=await getDocs(query(collection(db,"drivers"),where("isOnline","==",true),where("verificationStatus","==","approved")));
-      const nearbyDrivers=[];
-      snap.docs.forEach(d=>{ const dd=d.data();if(dd.location&&dd.fcmToken){ const dist=getDistanceKm(oLL.lat,oLL.lng,dd.location.lat,dd.location.lng);if(dist<=1.0) nearbyDrivers.push({driverId:d.id,fcmToken:dd.fcmToken}); } });
-      if(nearbyDrivers.length){
-        // نخزّن التوكنات في وثيقة الحجز نفسها حتى تلتقطها Cloud Function
-        // (onCreate على bookings) وترسل إشعار FCM فعلي للسائقين القريبين.
-        try {
-          await updateDoc(doc(db,"bookings",ref.id),{
-            nearbyDriverIds: nearbyDrivers.map(d=>d.driverId),
-            nearbyDriverTokens: nearbyDrivers.map(d=>d.fcmToken),
-          });
-        } catch(e){}
-      }
-      console.log(`📬 ${nearbyDrivers.length} سائق قريب`);
+      // إشعار السائقين القريبين يتم بالكامل من الخادم (onNewBooking) — لا قراءة لقائمة السائقين ولا لرموز إشعاراتهم من العميل
     } catch(e){ if(sched){ setRestrictedMsg(lang==="ar"?"تعذر إتمام الحجز، حاول مجدداً":"Échec de la réservation"); setSubmittingBooking(false); return; } setBooking({originPlace,destPlace,originText,destText,rideType,price,distanceKm,passengerPhone,passengerName}); }
     setSubmittingBooking(false);
   };
@@ -2199,12 +2186,24 @@ export default function App() {
   const resetGuardRef = useRef(false);
 
   useEffect(()=>{
+    let firstAuth=true; // أول استجابة بعد فتح الموقع فقط (لا تؤثر على تسجيل دخول جديد داخل الجلسة)
     const u=onAuthStateChanged(auth,async u=>{
+      const isFirst=firstAuth; firstAuth=false;
       if(u){
         setUser(u);
         if(resetGuardRef.current || sessionStorage.getItem("taxidz_reset_in_progress")) return; // بصدد استرجاع كلمة المرور — لا تنتقل تلقائياً للتطبيق
         const savedRole=localStorage.getItem("taxidz_role");
-        if(savedRole){setRole(savedRole);setScreen("app");return;}
+        if(savedRole){
+          // سائق لم يكمل التوثيق: يبدأ من الشاشة الرئيسية بدل أن يُفتح مباشرة على نموذج التوثيق
+          if(isFirst&&savedRole==="driver"){
+            try{
+              const ds=await getDoc(doc(db,"drivers",u.uid));
+              const st=ds.exists()?(ds.data().verificationStatus||"none"):"none";
+              if(st==="none"){setScreen("welcome");return;}
+            }catch(e){}
+          }
+          setRole(savedRole);setScreen("app");return;
+        }
         try {
           await new Promise(r=>setTimeout(r,800));
           // تحقق من كلا الـ collections
