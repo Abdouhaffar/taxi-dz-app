@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from "react";
 import { collection, query, where, limit, onSnapshot, addDoc, deleteDoc, doc, setDoc, serverTimestamp, orderBy } from "firebase/firestore";
 import { T } from "./AdminPro";
 import WILAYAS from "./wilayas.json";
+import { requestNotificationPermission } from "./firebase";
 import { validNo, normNo, fmtNo, imgToB64 as rcptToB64 } from "./WalletUtil";
 
 const FONT = "'IBM Plex Sans Arabic',Cairo,sans-serif";
@@ -204,6 +205,7 @@ export function TopupAdmin({ db, call, isSuper, adminUid, adminName, admins, thr
       <div style={{ fontSize: 22, fontWeight: 800, marginBottom: 14 }}>🧾 طلبات الشحن</div>
       {!isSuper && <FloatBadge db={db} adminUid={adminUid} />}
       {isSuper && <TopupInfoEditor db={db} />}
+      {isSuper && <SupportInfoEditor db={db} />}
       {isSuper && <FloatPanel db={db} call={call} admins={admins || []} />}
 
       {!sel && (
@@ -282,6 +284,55 @@ export function TopupAdmin({ db, call, isSuper, adminUid, adminName, admins, thr
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------- تفعيل إشعارات الهاتف للأدمن (طلبات شحن، توثيق، طوارئ، أعطال) ----------
+export function AdminPush({ call }) {
+  const [st, setSt] = useState(typeof Notification === "undefined" ? "na" : Notification.permission);
+  const [msg, setMsg] = useState("");
+  const reg = async () => {
+    try { const tok = await requestNotificationPermission(); if (tok) { await call("adminRegisterToken")({ token: tok }); setSt("granted"); setMsg(""); } else setSt(typeof Notification === "undefined" ? "na" : Notification.permission); }
+    catch (e) { setMsg(e.message || "تعذر التفعيل"); }
+  };
+  useEffect(() => { if (st === "granted") reg(); }, []); // eslint-disable-line
+  if (st === "granted" || st === "na") return null;
+  return (
+    <div style={{ background: T.brand + "22", border: `1px solid ${T.brand}`, borderRadius: 12, padding: "10px 14px", marginBottom: 14, fontFamily: FONT, color: T.text, fontSize: 13, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <span style={{ flex: 1 }}>🔔 فعّل إشعارات الهاتف لتصلك طلبات الشحن والتوثيق والطوارئ حتى والتطبيق مغلق.</span>
+      <button onClick={reg} style={{ ...btn(T.brand), padding: "8px 14px", fontSize: 13 }}>تفعيل</button>
+      {st === "denied" && <span style={{ fontSize: 11, color: T.bad }}>الإشعارات محظورة في إعدادات المتصفح لهذا الموقع.</span>}
+      {msg && <span style={{ fontSize: 11, color: T.bad }}>{msg}</span>}
+    </div>
+  );
+}
+
+// ---------- (المدير الرئيسي) الدعم وتنبيه الأعطال ----------
+function SupportInfoEditor({ db }) {
+  const [wa, setWa] = useState(""); const [hours, setHours] = useState(""); const [thr, setThr] = useState(""); const [m, setM] = useState("");
+  useEffect(() => {
+    const a = onSnapshot(doc(db, "settings", "support"), (s) => { const d = s.exists() ? s.data() : {}; setWa(d.whatsapp || ""); setHours(d.hours || ""); }, () => {});
+    const b = onSnapshot(doc(db, "settings", "alerts"), (s) => setThr(s.exists() && s.data().errors10m ? String(s.data().errors10m) : ""), () => {});
+    return () => { a(); b(); };
+  }, [db]);
+  const save = async () => {
+    try {
+      await setDoc(doc(db, "settings", "support"), { whatsapp: wa.replace(/[^\d]/g, "").slice(0, 15), hours: hours.slice(0, 60), updatedAt: serverTimestamp() }, { merge: true });
+      await setDoc(doc(db, "settings", "alerts"), { errors10m: Math.max(5, Number(thr) || 20), updatedAt: serverTimestamp() }, { merge: true });
+      setM("✅ تم الحفظ");
+    } catch (e) { setM("❌ " + (e.message || "خطأ")); }
+  };
+  return (
+    <div style={card}>
+      <div style={{ fontWeight: 800, marginBottom: 6 }}>🛟 الدعم وتنبيهات الأعطال</div>
+      <span style={lab}>رقم واتساب الإدارة (بالصيغة الدولية بدون +، مثل 213555123456)</span>
+      <input value={wa} onChange={(e) => setWa(e.target.value)} inputMode="numeric" style={{ ...inp, direction: "ltr" }} placeholder="213XXXXXXXXX" />
+      <span style={lab}>ساعات العمل (اختياري)</span>
+      <input value={hours} onChange={(e) => setHours(e.target.value)} style={inp} placeholder="يومياً 8:00 - 22:00" />
+      <span style={lab}>حدّ تنبيه الأعطال: عدد أخطاء التطبيق خلال 10 دقائق (الافتراضي 20)</span>
+      <input value={thr} onChange={(e) => setThr(e.target.value.replace(/\D/g, "").slice(0, 4))} inputMode="numeric" style={{ ...inp, direction: "ltr" }} placeholder="20" />
+      <button onClick={save} style={{ ...btn(T.brand), marginTop: 10 }}>حفظ</button> <span style={{ fontSize: 12, marginInlineStart: 8 }}>{m}</span>
     </div>
   );
 }
