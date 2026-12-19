@@ -906,9 +906,8 @@ function RatePassengerModal({ booking, onDone }) {
       if(!skip && stars>0 && booking?.passengerId){
         await addDoc(collection(db,"ratings"),{ type:"driver_to_passenger", targetId:booking.passengerId, driverId:booking.driverId, bookingId:booking.id, rating:stars, tags, comment:comment||null, createdAt:serverTimestamp() });
         try {
-          const pSnap=await getDocs(query(collection(db,"passengers"),where("__name__","==",booking.passengerId)));
-          const pDoc=pSnap.docs[0];
-          if(pDoc){
+          const pDoc=await getDoc(doc(db,"passengers",booking.passengerId));
+          if(pDoc.exists()){
             const pd=pDoc.data();
             const oldCount=pd.totalRatings||0, oldAvg=pd.rating||0;
             const newCount=oldCount+1, newAvg=Math.round(((oldAvg*oldCount+stars)/newCount)*10)/10;
