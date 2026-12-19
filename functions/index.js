@@ -314,22 +314,39 @@ exports.onNewRating = functions.firestore
   .document("ratings/{ratingId}")
   .onCreate(async (snap, context) => {
     const rating = snap.data();
-    if (rating.type !== "passenger_to_driver") return null;
+    const stars = Number(rating.rating);
+    if (!(stars >= 1 && stars <= 5)) return null;
+    const col = rating.type === "passenger_to_driver" ? "drivers" : rating.type === "driver_to_passenger" ? "passengers" : null;
+    const target = rating.type === "passenger_to_driver" ? rating.driverId : rating.targetId;
+    if (!col || !target) return null;
 
+    // متوسط التقييم يُحسب هنا (الخادم) لا من التطبيق: لا يستطيع أحد تعديل تقييم غيره.
+    try {
+      await db.runTransaction(async (tx) => {
+        const rs = await tx.get(snap.ref);
+        if (!rs.exists || rs.data().applied) return;
+        const ref = db.collection(col).doc(String(target));
+        const u = await tx.get(ref);
+        if (!u.exists) return;
+        const d = u.data(), n = (d.totalRatings || 0) + 1;
+        tx.update(ref, { rating: Math.round((((d.rating || 0) * (d.totalRatings || 0) + stars) / n) * 10) / 10, totalRatings: n });
+        tx.update(snap.ref, { applied: true });
+      });
+    } catch (e) { console.error("onNewRating avg:", e.message); }
+
+    if (rating.type !== "passenger_to_driver") return null;
     try {
       const driverSnap = await db.collection("drivers").doc(rating.driverId).get();
       const driver = driverSnap.data();
       if (!driver?.fcmToken) return null;
-
-      const stars = "⭐".repeat(rating.rating);
+      const starsTxt = "⭐".repeat(stars);
       await sendNotification(
         driver.fcmToken,
-        `${stars} تقييم جديد`,
-        rating.comment ? `"${rating.comment.substring(0, 80)}"` : `حصلت على ${rating.rating}/5 نجوم`,
+        `${starsTxt} تقييم جديد`,
+        rating.comment ? `"${rating.comment.substring(0, 80)}"` : `حصلت على ${stars}/5 نجوم`,
         { type: "new_rating", screen: "profile" }
       );
     } catch (e) { console.error("خطأ في onNewRating:", e); }
-
     return null;
   });
 
@@ -385,6 +402,7 @@ exports.onSOSAlert = functions.firestore
   .onCreate(async (snap, context) => {
     const alert = snap.data();
     try {
+      await notifyAdmins([], "🆘 طلب مساعدة طارئ!", `${alert.passengerName || "راكب"} يحتاج مساعدة فورية`, { type: "sos_alert", alertId: context.params.alertId });
       const adminSnap = await db.collection("admins").where("role", "==", "super").limit(1).get();
       if (adminSnap.empty) return null;
 
@@ -1507,6 +1525,66 @@ exports.cleanupRateLimits = onSchedule({ schedule: "every 24 hours", region: "eu
 });
 
 // ============================================================
+// ====  إشعارات الأدمن على الهاتف + مراقبة الأعطال + نظافة  ====
+// ============================================================
+// admin_tokens/{adminUid}: {token, super, updatedAt} — يسجّله الأدمن من لوحته (بعد إذنه)
+exports.adminRegisterToken = onCall({ region: "europe-west1", maxInstances: 5 }, async (req) => {
+  if (!isAdminReq(req)) throw new HttpsError("permission-denied", "غير مصرّح");
+  const token = String(req.data?.token || "");
+  if (token.length < 20 || token.length > 4096) throw new HttpsError("invalid-argument", "رمز غير صالح");
+  await db.collection("admin_tokens").doc(req.auth.uid).set({ token, super: isSuperReq(req), updatedAt: FV.serverTimestamp() }, { merge: true });
+  return { ok: true };
+});
+// يرسل للأدمنات المحددين (uids) + المدير الرئيسي دائماً
+async function notifyAdmins(uids, title, body, data = {}) {
+  try {
+    const tokens = new Set();
+    const snaps = await Promise.all([...new Set(uids || [])].slice(0, 40).map((u) => db.collection("admin_tokens").doc(u).get()));
+    snaps.forEach((s) => { if (s.exists && s.data().token) tokens.add(s.data().token); });
+    const sup = await db.collection("admin_tokens").where("super", "==", true).limit(5).get();
+    sup.docs.forEach((d) => { if (d.data().token) tokens.add(d.data().token); });
+    if (tokens.size) await sendToMultiple([...tokens], title, body, { type: "admin", screen: "admin", ...data });
+  } catch (e) { console.error("notifyAdmins:", e.message); }
+}
+// سائق قدّم وثائقه → أدمنات ولايته + الرئيسي (فحص دوري كل 10 دقائق بدل trigger على كل تحديث موقع)
+exports.notifyPendingDrivers = onSchedule({ schedule: "every 10 minutes", region: "europe-west1" }, async () => {
+  const snap = await db.collection("drivers").where("verificationStatus", "==", "pending").limit(100).get();
+  for (const d of snap.docs) {
+    const a = d.data(), key = String(a.submittedAt?.toMillis?.() || 1);
+    if (a.notifiedKey === key) continue;
+    await d.ref.update({ notifiedKey: key });
+    await notifyAdmins(await adminsForWilaya(normWil(a.wilaya)), "🪪 طلب توثيق سائق", `${a.name || "سائق"} — ${a.wilaya || ""}`);
+  }
+});
+// تنبيه ارتفاع الأعطال: إن تجاوز عدد أخطاء التطبيق الحدّ خلال 10 دقائق يصل تنبيه للمدير الرئيسي (مرة كل ساعة كحدّ أقصى)
+exports.monitorFailures = onSchedule({ schedule: "every 10 minutes", region: "europe-west1" }, async () => {
+  const since = admin.firestore.Timestamp.fromMillis(Date.now() - 10 * 60000);
+  const cfg = (await db.collection("settings").doc("alerts").get()).data() || {};
+  const limitN = Math.max(5, Number(cfg.errors10m) || 20);
+  const cnt = (await db.collection("client_errors").where("at", ">", since).count().get()).data().count;
+  if (cnt < limitN) return;
+  const ref = db.collection("system_alerts").doc("monitor");
+  const last = (await ref.get()).data()?.lastAt || 0;
+  if (Date.now() - last < 3600000) return;
+  const sample = await db.collection("client_errors").where("at", ">", since).limit(3).get();
+  const msgs = sample.docs.map((d) => String(d.data().message || "").slice(0, 80));
+  await ref.set({ lastAt: Date.now(), count: cnt, sample: msgs, at: FV.serverTimestamp() });
+  await db.collection("system_alerts").add({ kind: "errors_spike", count: cnt, sample: msgs, at: FV.serverTimestamp() });
+  await notifyAdmins([], "⚠️ ارتفاع في أعطال التطبيق", `${cnt} خطأ خلال 10 دقائق${msgs[0] ? ` — ${msgs[0]}` : ""}`, { type: "alert" });
+});
+// تنظيف مواقع السائقين القديمة (النسخة العامة المصغّرة للخريطة)
+exports.cleanupDriverLocs = onSchedule({ schedule: "every 60 minutes", region: "europe-west1" }, async () => {
+  const cutoff = Date.now() - 30 * 60000;
+  for (let i = 0; i < 10; i++) {
+    const snap = await db.collection("driver_locs").where("at", "<", cutoff).limit(400).get();
+    if (snap.empty) break;
+    const batch = db.batch();
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+});
+
+// ============================================================
 // ===============  المحفظة المالية + التحويلات  ===============
 // ============================================================
 // رصيد داخلي (دج صحيحة). كل حركة تمر من هنا فقط (العميل لا يكتب في المحافظ). كل تحويل: كود الحساب + معاملة ذرّية.
@@ -1793,6 +1871,7 @@ exports.topupSend = onCall({ region: "europe-west1", memory: "256MiB", maxInstan
   const admins = await adminsForWilaya(wil);
   await db.collection("topup_chats").doc(uid).set({ uid, name: id.name, phone: id.phone, walletNo: w.no, wilaya: wil, admins }, { merge: true });
   const mid = await topupPost(uid, { from: "user", text, img }, "admin");
+  await notifyAdmins(admins, "🧾 طلب شحن جديد", `${id.name}: ${text ? text.slice(0, 60) : "📷 صورة وصل"}`, { type: "topup" });
   return { ok: true, id: mid };
 });
 exports.topupAdminSend = onCall({ region: "europe-west1", memory: "256MiB", maxInstances: 20 }, async (req) => {
