@@ -1,7 +1,8 @@
 /* eslint-disable */
 // الرحلات التشاركية بين المدن: واجهة الراكب + واجهة السائق
+import { C } from "./Theme";
 import { useState, useEffect, useMemo } from "react";
-import { collection, query, where, onSnapshot, addDoc, doc, updateDoc, serverTimestamp } from "firebase/firestore";
+import { collection, query, where, onSnapshot, addDoc, doc, updateDoc, serverTimestamp, limit } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { db } from "./firebase";
 import { sharedPrice, wilayaByCode, wilayaLabel, wilayaOf, roadKm, WILAYA_LIST, isEnabled, codeOfLabel } from "./Wilayas";
@@ -10,17 +11,16 @@ const fns = getFunctions(undefined, "europe-west1");
 const call = (name, data) => httpsCallable(fns, name)(data).then((r) => r.data);
 const errMsg = (e) => (e?.message || "").replace(/^.*?:\s*/, "") || "حدث خطأ، حاول مجدداً";
 const FONT = "'IBM Plex Sans Arabic',Cairo,system-ui,sans-serif";
-const LIGHT = { bg: "#f5f5f7", card: "#fff", text: "#1c1a1d", muted: "#6e6469", border: "#ebebef", soft: "#f3f3f5", brand: "#c4001d", ok: "#16a34a", dark: "#1c1a1d" };
-const DARK = { bg: "#0f0c0e", card: "#1d181b", text: "#fff", muted: "#c7a9ae", border: "#2e2428", soft: "#2a2125", brand: "#e0334d", ok: "#37d67a", dark: "#000" };
+const mkT = () => ({ bg: C.bg, card: C.card, text: C.text, muted: C.textMuted, border: C.border, soft: C.soft, brand: C.green, ok: C.ok, dark: C.dark });
 const fmtDT = (t, lang = "ar") => { const d = t?.toDate?.() || (t?.seconds ? new Date(t.seconds * 1000) : null); return d ? d.toLocaleString(lang === "ar" ? "ar-DZ" : lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""; };
 const L3 = (lang, ar, fr, en) => (lang === "fr" ? fr : lang === "en" ? en : ar);
 
 // ================= الراكب: اختيار وحده / تشاركية =================
 export function SharedModeBox({ price, mode, setMode, lang = "ar", uplift = 20 }) {
   const p2 = sharedPrice(price, 2, uplift), p3 = sharedPrice(price, 3, uplift);
-  const T = LIGHT;
+  const T = mkT();
   const card = (k, ico, title, sub, big) => (
-    <button key={k} onClick={() => setMode(k)} style={{ flex: 1, textAlign: "center", border: `2px solid ${mode === k ? T.brand : T.border}`, background: mode === k ? "#c4001d0f" : T.card, borderRadius: 18, padding: "14px 8px", fontFamily: FONT, cursor: "pointer" }}>
+    <button key={k} onClick={() => setMode(k)} style={{ flex: 1, textAlign: "center", border: `2px solid ${mode === k ? T.brand : T.border}`, background: mode === k ? (C.green+"0f") : T.card, borderRadius: 18, padding: "14px 8px", fontFamily: FONT, cursor: "pointer" }}>
       <div style={{ fontSize: 28 }}>{ico}</div>
       <div style={{ fontWeight: 900, fontSize: 14, color: T.text, marginTop: 2 }}>{title}</div>
       <div style={{ fontWeight: 900, fontSize: 15, color: mode === k ? T.brand : T.text, marginTop: 4 }}>{big}</div>
@@ -55,7 +55,7 @@ export function SharedTripPicker({ originLL, destLL, price, uplift = 20, joinBus
     return onSnapshot(query(collection(db, "shared_trips"), where("fromCode", "==", o.c), where("toCode", "==", d.c), where("status", "==", "open")),
       (s) => setTrips(s.docs.map((x) => ({ id: x.id, ...x.data() })).filter((t) => t.seatsTaken < t.maxSeats && (t.departureAt?.toMillis?.() || 0) > Date.now() - 3600000).sort((a, b) => (a.departureAt?.toMillis?.() || 0) - (b.departureAt?.toMillis?.() || 0))), () => {});
   }, [o?.c, d?.c]);
-  const T = LIGHT;
+  const T = mkT();
   if (!trips.length) return null;
   return (
     <div style={{ margin: "0 20px 14px" }}>
@@ -101,7 +101,7 @@ export function ActiveSharedBanner({ uid, onOpen, lang = "ar" }) {
   const b = list[0];
   const st = { shared_pending: L3(lang, "بانتظار سائق", "En attente d'un chauffeur", "Waiting for a driver"), shared_booked: L3(lang, "تم حجز مقعدك", "Place réservée", "Seat booked"), shared_started: L3(lang, "الرحلة انطلقت", "Trajet en cours", "Trip in progress") }[b.status];
   return (
-    <div onClick={() => onOpen(b.id)} style={{ margin: "0 0 12px", background: "linear-gradient(135deg,#1c1a1d,#3a1119)", color: "#fff", borderRadius: 18, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, cursor: "pointer", fontFamily: FONT }}>
+    <div onClick={() => onOpen(b.id)} style={{ margin: "0 0 12px", background: `linear-gradient(135deg,${C.dark},#3a1119)`, color: "#fff", borderRadius: 18, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, cursor: "pointer", fontFamily: FONT }}>
       <div style={{ fontSize: 28 }}>🚐</div>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontWeight: 900, fontSize: 14 }}>{L3(lang, "رحلتك التشاركية", "Votre trajet partagé", "Your shared trip")} — {st}</div>
@@ -113,7 +113,7 @@ export function ActiveSharedBanner({ uid, onOpen, lang = "ar" }) {
 }
 
 export function SharedTripScreen({ bookingId, onBack, lang = "ar" }) {
-  const T = LIGHT, rtl = lang === "ar";
+  const T = mkT(), rtl = lang === "ar";
   const [b, setB] = useState(null), [trip, setTrip] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   useEffect(() => onSnapshot(doc(db, "bookings", bookingId), (s) => setB(s.exists() ? { id: s.id, ...s.data() } : null), () => {}), [bookingId]);
   useEffect(() => { if (!b?.tripId) { setTrip(null); return; } return onSnapshot(doc(db, "shared_trips", b.tripId), (s) => setTrip(s.exists() ? { id: s.id, ...s.data() } : null), () => {}); }, [b?.tripId]);
@@ -133,7 +133,7 @@ export function SharedTripScreen({ bookingId, onBack, lang = "ar" }) {
   return (
     <div style={{ minHeight: "100vh", background: T.bg, fontFamily: FONT, direction: rtl ? "rtl" : "ltr", paddingBottom: 40 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "calc(env(safe-area-inset-top,0px) + 48px) 20px 16px" }}>
-        <button onClick={onBack} style={{ width: 40, height: 40, borderRadius: "50%", border: "none", background: "#fff", boxShadow: "0 2px 10px rgba(0,0,0,.12)", cursor: "pointer", fontSize: 18 }}>{rtl ? "→" : "←"}</button>
+        <button onClick={onBack} style={{ width: 40, height: 40, borderRadius: "50%", border: "none", background: C.card, boxShadow: "0 2px 10px rgba(0,0,0,.12)", cursor: "pointer", fontSize: 18 }}>{rtl ? "→" : "←"}</button>
         <div style={{ fontWeight: 900, fontSize: 18, color: T.text }}>🚐 {L3(lang, "رحلتي التشاركية", "Mon trajet partagé", "My shared trip")}</div>
       </div>
 
@@ -160,10 +160,10 @@ export function SharedTripScreen({ bookingId, onBack, lang = "ar" }) {
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 900, color: T.text }}>{dr?.name}</div>
                 <div style={{ fontSize: 12, color: T.muted }}>{dr?.carBrand} {dr?.carModel} · {dr?.carColor}</div>
-                {dr?.plateNumber && <div style={{ display: "inline-block", marginTop: 4, background: "#1c1a1d", color: "#fff", borderRadius: 8, padding: "2px 10px", fontWeight: 900, letterSpacing: 1, fontSize: 13 }} dir="ltr">{dr.plateNumber}</div>}
+                {dr?.plateNumber && <div style={{ display: "inline-block", marginTop: 4, background: C.dark, color: "#fff", borderRadius: 8, padding: "2px 10px", fontWeight: 900, letterSpacing: 1, fontSize: 13 }} dir="ltr">{dr.plateNumber}</div>}
               </div>
             </div>
-            {dr?.phone && <a href={`tel:${dr.phone}`} style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 14, background: "#16a34a", color: "#fff", borderRadius: 14, padding: "12px 14px", textDecoration: "none", fontWeight: 800 }}>📞 {L3(lang, "اتصل بالسائق", "Appeler", "Call driver")} <span dir="ltr">{dr.phone}</span></a>}
+            {dr?.phone && <a href={`tel:${dr.phone}`} style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 14, background: C.ok, color: "#fff", borderRadius: 14, padding: "12px 14px", textDecoration: "none", fontWeight: 800 }}>📞 {L3(lang, "اتصل بالسائق", "Appeler", "Call driver")} <span dir="ltr">{dr.phone}</span></a>}
           </div>
           <div style={card}>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: T.muted }}><span>💺 {L3(lang, "الركاب", "Passagers", "Passengers")}</span><b style={{ color: T.text }}>{trip.status === "started" ? trip.finalPassengers : trip.seatsTaken} / {trip.maxSeats}</b></div>
@@ -182,15 +182,15 @@ export function SharedTripScreen({ bookingId, onBack, lang = "ar" }) {
             )}
           </div>
           {b.status === "shared_booked" && <div style={{ margin: "0 20px" }}>
-            {err && <div style={{ color: "#ef4444", fontSize: 13, marginBottom: 8, textAlign: "center" }}>{err}</div>}
-            <button disabled={busy} onClick={cancel} style={{ width: "100%", background: "#fff", border: "1px solid #ef444455", color: "#ef4444", borderRadius: 14, padding: 14, fontFamily: FONT, fontWeight: 800, cursor: "pointer" }}>{L3(lang, "إلغاء مقعدي", "Annuler ma place", "Cancel my seat")}</button>
+            {err && <div style={{ color: C.red, fontSize: 13, marginBottom: 8, textAlign: "center" }}>{err}</div>}
+            <button disabled={busy} onClick={cancel} style={{ width: "100%", background: C.card, border: `1px solid ${C.red}55`, color: C.red, borderRadius: 14, padding: 14, fontFamily: FONT, fontWeight: 800, cursor: "pointer" }}>{L3(lang, "إلغاء مقعدي", "Annuler ma place", "Cancel my seat")}</button>
           </div>}
         </>
       )}
 
       {b.status === "shared_pending" && <div style={{ margin: "0 20px" }}>
-        {err && <div style={{ color: "#ef4444", fontSize: 13, marginBottom: 8, textAlign: "center" }}>{err}</div>}
-        <button disabled={busy} onClick={cancel} style={{ width: "100%", background: "#fff", border: "1px solid #ef444455", color: "#ef4444", borderRadius: 14, padding: 14, fontFamily: FONT, fontWeight: 800, cursor: "pointer" }}>{L3(lang, "إلغاء الطلب", "Annuler la demande", "Cancel request")}</button>
+        {err && <div style={{ color: C.red, fontSize: 13, marginBottom: 8, textAlign: "center" }}>{err}</div>}
+        <button disabled={busy} onClick={cancel} style={{ width: "100%", background: C.card, border: `1px solid ${C.red}55`, color: C.red, borderRadius: 14, padding: 14, fontFamily: FONT, fontWeight: 800, cursor: "pointer" }}>{L3(lang, "إلغاء الطلب", "Annuler la demande", "Cancel request")}</button>
       </div>}
 
       {done && (
@@ -210,14 +210,14 @@ export function SharedTripScreen({ bookingId, onBack, lang = "ar" }) {
 
 // ================= السائق: مركز الرحلات التشاركية =================
 export function DriverSharedHub({ user, driverData, regions, estimate, onBack }) {
-  const T = DARK;
+  const T = mkT();
   const [tab, setTab] = useState("requests");
   const [reqs, setReqs] = useState([]), [trips, setTrips] = useState([]);
   const [msg, setMsg] = useState(""), [busy, setBusy] = useState("");
   const [seatFor, setSeatFor] = useState(null), [seats, setSeats] = useState(3);
   const myCode = codeOfLabel(driverData?.wilaya);
 
-  useEffect(() => onSnapshot(query(collection(db, "bookings"), where("status", "==", "shared_pending")), (s) => setReqs(s.docs.map((d) => ({ id: d.id, ...d.data() }))), () => {}), []);
+  useEffect(() => onSnapshot(query(collection(db, "bookings"), where("status", "==", "shared_pending"), limit(100)), (s) => setReqs(s.docs.map((d) => ({ id: d.id, ...d.data() }))), () => {}), []);
   useEffect(() => onSnapshot(query(collection(db, "shared_trips"), where("driverId", "==", user.uid), where("status", "in", ["open", "started"])), (s) => setTrips(s.docs.map((d) => ({ id: d.id, ...d.data() }))), () => {}), [user.uid]);
 
   const visible = useMemo(() => reqs.filter((r) => {
@@ -317,12 +317,12 @@ function DriverTripCard({ t, T, card, btn, busy, run }) {
         <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderTop: `1px solid ${T.border}` }}>
           <div style={{ width: 38, height: 38, borderRadius: "50%", background: T.soft, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>{b.passengerPhoto ? <img src={b.passengerPhoto} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "👤"}</div>
           <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontWeight: 800, fontSize: 13 }}>{b.passengerName}</div><div style={{ fontSize: 11, color: T.muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>📍 {b.originText}</div></div>
-          {b.passengerPhone && <a href={`tel:${b.passengerPhone}`} style={{ background: "#16a34a", color: "#fff", borderRadius: 12, padding: "8px 12px", textDecoration: "none", fontWeight: 800, fontSize: 13 }}>📞</a>}
+          {b.passengerPhone && <a href={`tel:${b.passengerPhone}`} style={{ background: C.ok, color: "#fff", borderRadius: 12, padding: "8px 12px", textDecoration: "none", fontWeight: 800, fontSize: 13 }}>📞</a>}
         </div>
       ))}
       <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
         {t.status === "open" && <>
-          <button disabled={!n || busy === "s" + t.id} onClick={start} style={{ ...btn(n ? T.brand : "#555"), flex: 2 }}>🚗 انطلق ({n})</button>
+          <button disabled={!n || busy === "s" + t.id} onClick={start} style={{ ...btn(n ? T.brand : C.textMuted), flex: 2 }}>🚗 انطلق ({n})</button>
           <button disabled={busy === "c" + t.id} onClick={() => window.confirm("إلغاء الرحلة؟ سيعود الركاب لقائمة الطلبات.") && run("c" + t.id, () => call("cancelSharedTrip", { tripId: t.id }))} style={{ ...btn(T.soft), flex: 1 }}>إلغاء</button>
         </>}
         {t.status === "started" && <button disabled={busy === "e" + t.id} onClick={() => window.confirm("تأكيد وصول جميع الركاب وتحصيل المبالغ؟") && run("e" + t.id, () => call("completeSharedTrip", { tripId: t.id }))} style={{ ...btn(T.ok), flex: 1, color: "#000" }}>✅ أنهيت الرحلة</button>}
@@ -355,7 +355,7 @@ function PublishTrip({ T, card, btn, regions, myCode, estimate, run, busy, onDon
         المسافة التقريبية {km} كم · سعر الرحلة {base} DA<br />
         راكبان: <b>{sharedPrice(base, 2, regions.uplift)}</b> لكل فرد (مجموعك {sharedPrice(base, 2, regions.uplift) * 2}) · {seats} ركاب: <b>{sharedPrice(base, seats, regions.uplift)}</b> لكل فرد (مجموعك {sharedPrice(base, seats, regions.uplift) * seats})
       </div>}
-      <button disabled={!ok || busy === "pub"} onClick={() => run("pub", async () => { await call("publishSharedTrip", { fromCode: from, toCode: to, seats, departureAtMs: new Date(dt).getTime() }); onDone(); })} style={{ ...btn(ok ? T.brand : "#555"), width: "100%" }}>نشر الرحلة</button>
+      <button disabled={!ok || busy === "pub"} onClick={() => run("pub", async () => { await call("publishSharedTrip", { fromCode: from, toCode: to, seats, departureAtMs: new Date(dt).getTime() }); onDone(); })} style={{ ...btn(ok ? T.brand : C.textMuted), width: "100%" }}>نشر الرحلة</button>
     </div>
   );
 }
