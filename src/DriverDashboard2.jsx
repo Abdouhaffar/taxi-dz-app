@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { doc, onSnapshot, updateDoc, setDoc, getDoc, serverTimestamp, collection, query, where, addDoc, orderBy, getDocs, limit, increment } from "firebase/firestore";
+import { doc, onSnapshot, updateDoc, setDoc, getDoc, deleteDoc, serverTimestamp, collection, query, where, addDoc, orderBy, getDocs, limit, increment } from "firebase/firestore";
 import { GoogleMap, useJsApiLoader, Marker, DirectionsRenderer } from "@react-google-maps/api";
 import { db, requestNotificationPermission, onForegroundMessage } from "./firebase";
+import { Collapsible, SupportItems } from "./Support";
 import { useSingleSession, KickedScreen } from "./DeviceGuard";
 import { unlockSound, playAlert, playPing } from "./Sound";
 import { getFunctions, httpsCallable } from "firebase/functions";
@@ -803,9 +804,13 @@ function useDriverStatus(uid) {
   const [status,setStatus]=useState(null);
   const [data,setData]=useState(null);
   const [loading,setLoading]=useState(true);
+  const live=useRef({t:0,on:false});
   useEffect(()=>{
     if(!uid){setLoading(false);return;}
-    const u=onSnapshot(doc(db,"drivers",uid),snap=>{if(snap.exists()){const d=snap.data();setStatus(d.verificationStatus||"none");setData(d);}else{setStatus("none");setData(null);}setLoading(false);},()=>{setStatus("none");setLoading(false);});
+    const u=onSnapshot(doc(db,"drivers",uid),snap=>{if(snap.exists()){const d=snap.data();setStatus(d.verificationStatus||"none");setData(d);
+      // نسخة عامة مصغّرة لموقع السائق (للخريطة عند الركاب فقط): lat/lng/at بلا أي بيانات شخصية
+      try{ if(d.isOnline===true&&d.location&&d.verificationStatus==="approved"){ const now=Date.now(); if(now-live.current.t>15000){ live.current={t:now,on:true}; setDoc(doc(db,"driver_locs",uid),{lat:d.location.lat,lng:d.location.lng,at:now}).catch(()=>{}); } } else if(live.current.on){ live.current.on=false; deleteDoc(doc(db,"driver_locs",uid)).catch(()=>{}); } }catch(e){}
+    }else{setStatus("none");setData(null);}setLoading(false);},()=>{setStatus("none");setLoading(false);});
     return()=>u();
   },[uid]);
   return{status,data,loading};
@@ -906,15 +911,7 @@ function RatePassengerModal({ booking, onDone }) {
     try {
       if(!skip && stars>0 && booking?.passengerId){
         await addDoc(collection(db,"ratings"),{ type:"driver_to_passenger", targetId:booking.passengerId, driverId:booking.driverId, bookingId:booking.id, rating:stars, tags, comment:comment||null, createdAt:serverTimestamp() });
-        try {
-          const pDoc=await getDoc(doc(db,"passengers",booking.passengerId));
-          if(pDoc.exists()){
-            const pd=pDoc.data();
-            const oldCount=pd.totalRatings||0, oldAvg=pd.rating||0;
-            const newCount=oldCount+1, newAvg=Math.round(((oldAvg*oldCount+stars)/newCount)*10)/10;
-            await updateDoc(doc(db,"passengers",booking.passengerId),{ rating:newAvg, totalRatings:newCount });
-          }
-        } catch(e){}
+        // متوسط تقييم الراكب يُحسب في الخادم (onNewRating)
       }
     } catch(e){}
     setSaving(false);
@@ -1605,6 +1602,7 @@ export default function DriverDashboard({ user, onLogout }) {
             </div>
 
             <div style={{ display:"flex",flexDirection:"column",gap:10 }}>
+              <Collapsible C={C} icon="💰" title="المال والاشتراك" defaultOpen>
               <button onClick={()=>setShowWallet(true)} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:16,padding:"16px 20px",color:"#fff",fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
                 <span style={{ fontSize:22 }}>💰</span>
                 <div style={{ flex:1 }}><div style={{ fontWeight:800 }}>المحفظة والإحالة</div><div style={{ fontSize:12,opacity:0.85,marginTop:2 }}>⭐ {data?.points||0} نقطة · شارك كودك واكسب المزيد</div></div>
@@ -1620,6 +1618,8 @@ export default function DriverDashboard({ user, onLogout }) {
                 <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>الإيرادات والرحلات</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>إحصاءات مفصلة بالفترات</div></div>
                 <span style={{ color:C.textMuted }}>←</span>
               </button>
+              </Collapsible>
+              <Collapsible C={C} icon="⚙️" title="حسابي">
               <button onClick={()=>setShowChangeVehicle(true)} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
                 <span style={{ fontSize:22 }}>🚗</span>
                 <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>تغيير السيارة</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>تحديث بيانات سيارتك</div></div>
@@ -1630,6 +1630,10 @@ export default function DriverDashboard({ user, onLogout }) {
                 <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>تغيير / استرجاع كلمة المرور</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>إرسال رابط الاسترجاع لبريدك</div></div>
                 <span style={{ color:C.textMuted }}>←</span>
               </button>
+              </Collapsible>
+              <Collapsible C={C} icon="🛟" title="المساعدة والدعم">
+                <SupportItems C={C} lang="ar" role="driver" uid={user?.uid} />
+              </Collapsible>
               <button onClick={onLogout} style={{ background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:16,padding:16,color:C.red,fontFamily:"inherit",fontWeight:800,fontSize:15,cursor:"pointer" }}>🚪 تسجيل الخروج</button>
               <LegalLinks lang="ar" dark={false} />
             </div>
