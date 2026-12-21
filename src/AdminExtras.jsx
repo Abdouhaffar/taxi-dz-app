@@ -154,6 +154,9 @@ export function TopupAdmin({ db, call, isSuper, adminUid, adminName, admins, thr
   const fileRef = useRef(null);
   const autoDone = useRef(new Set());
 
+  const [showAll, setShowAll] = useState(false);
+  const [showHist, setShowHist] = useState(false);
+  const shown = threads.filter((t) => showAll || t.status !== "closed" || (t.unreadAdmin || 0) > 0 || t.needsAttention);
   const wname = (c) => { const w = WILAYAS.find((z) => z.c === c); return w ? `${w.c} ${w.n}` : "بدون ولاية"; };
   useEffect(() => {
     if (!sel) { setMsgs([]); return; }
@@ -211,11 +214,11 @@ export function TopupAdmin({ db, call, isSuper, adminUid, adminName, admins, thr
       {!sel && (
         <div style={card}>
           <div style={{ fontWeight: 800, marginBottom: 8 }}>المحادثات {!isSuper && <span style={{ fontWeight: 400, fontSize: 12, color: T.dim }}>(ولاياتك فقط)</span>}</div>
-          {threads.length === 0 && <div style={{ color: T.dim, fontSize: 13 }}>لا توجد طلبات شحن بعد</div>}
-          {threads.map((t) => (
+          {shown.length === 0 && <div style={{ color: T.dim, fontSize: 13 }}>لا توجد طلبات شحن حديثة ✅</div>}
+          {shown.map((t) => (
             <div key={t.id} onClick={() => setSel(t)} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, padding: "10px 0", borderTop: `1px solid ${T.border}`, cursor: "pointer" }}>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 800 }}>{t.name || "مستخدم"} <span style={{ color: T.dim, fontWeight: 400, fontSize: 12 }} dir="ltr">{t.phone}</span> <span style={{ fontSize: 11, background: T.border, borderRadius: 6, padding: "1px 6px" }}>📍 {wname(t.wilaya)}</span></div>
+                <div style={{ fontWeight: 800 }}>{t.needsAttention ? "⚠️ " : t.status === "closed" ? "✅ " : ""}{t.name || "مستخدم"} <span style={{ color: T.dim, fontWeight: 400, fontSize: 12 }} dir="ltr">{t.phone}</span> <span style={{ fontSize: 11, background: T.border, borderRadius: 6, padding: "1px 6px" }}>📍 {wname(t.wilaya)}</span></div>
                 <div style={{ fontSize: 12, color: T.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.lastFrom === "admin" ? "أنت: " : ""}{t.lastText}</div>
               </div>
               <div style={{ textAlign: "end", flexShrink: 0 }}>
@@ -224,6 +227,7 @@ export function TopupAdmin({ db, call, isSuper, adminUid, adminName, admins, thr
               </div>
             </div>
           ))}
+          <button onClick={() => setShowAll((v) => !v)} style={{ ...btn(T.border), padding: "8px 14px", marginTop: 10, fontSize: 12 }}>{showAll ? "إخفاء العمليات المكتملة" : "🗂️ عرض سجل العمليات السابقة"}</button>
         </div>
       )}
 
@@ -237,6 +241,7 @@ export function TopupAdmin({ db, call, isSuper, adminUid, adminName, admins, thr
               <div style={{ fontSize: 12, color: T.muted }}>📍 {wname(sel.wilaya)}</div>
             </div>
           </div>
+          {msgs.some((m) => m.archived) && <button onClick={() => setShowHist((v) => !v)} style={{ ...btn(T.border), padding: "6px 12px", fontSize: 12, marginBottom: 8 }}>{showHist ? "إخفاء السجل السابق" : "🗂️ عرض السجل السابق (نصوص فقط، الصور مُسحت)"}</button>}
           <label style={{ fontSize: 12, color: T.muted, display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
             <input type="checkbox" checked={auto} onChange={toggleAuto} /> حفظ صورة الوصل تلقائياً على هاتفي عند وصولها
           </label>
@@ -247,7 +252,7 @@ export function TopupAdmin({ db, call, isSuper, adminUid, adminName, admins, thr
             </div>
           )}
           <div style={{ maxHeight: 360, overflowY: "auto", background: T.bg, borderRadius: 12, padding: 10 }}>
-            {msgs.map((m) => {
+            {msgs.filter((m) => showHist || m.archived !== true).map((m) => {
               const user = m.from === "user", sys = m.from === "system";
               return (
                 <div key={m.id} style={{ display: "flex", justifyContent: sys ? "center" : user ? "flex-end" : "flex-start", marginBottom: 8 }}>
