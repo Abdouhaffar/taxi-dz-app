@@ -1778,7 +1778,10 @@ exports.adminWalletTopUp = onCall({ region: "europe-west1", maxInstances: 20 }, 
   if (!res.repeated && kind === "credit") {
     walletNotify(uid, "💰 تم شحن محفظتك", `أُضيف ${amount} دج إلى رصيدك`);
     if (req.data?.chat === true) {
-      try { await topupPost(uid, { from: "system", text: `✅ تم شحن ${amount} دج في محفظتك. رصيدك الآن ${res.balance} دج` }, "user"); } catch (e) {}
+      try {
+        await topupPost(uid, { from: "system", text: `✅ تم شحن ${amount} دج في محفظتك. رصيدك الآن ${res.balance} دج` }, "user");
+        await db.collection("topup_chats").doc(uid).set({ lastCreditAt: FV.serverTimestamp(), needsAttention: false }, { merge: true });
+      } catch (e) {}
     }
   }
   return res;
@@ -1852,7 +1855,8 @@ async function topupPost(uid, m, toward) {
   await mref.set(doc);
   const lastText = text || (img ? "📷 صورة" : "");
   const upd = { lastText: lastText.slice(0, 80), lastAt: FV.serverTimestamp(), lastFrom: m.from };
-  if (toward === "admin") upd.unreadAdmin = FV.increment(1); else upd.unreadUser = FV.increment(1);
+  if (toward === "admin") upd.unreadAdmin = FV.increment(1); else if (m.from !== "system") upd.unreadUser = FV.increment(1); // رسالة «تم الشحن» لا تترك شارة مزعجة: الرصيد نفسه يظهر في المحفظة
+  if (m.from === "user") upd.status = "open";
   await tref.set(upd, { merge: true });
   return mref.id;
 }
@@ -1889,6 +1893,38 @@ exports.topupAdminSend = onCall({ region: "europe-west1", memory: "256MiB", maxI
   await topupPost(uid, { from: "admin", text, img, adminName: "الإدارة" }, "user");
   walletNotify(uid, "💬 رد من الإدارة", text ? text.slice(0, 90) : "📷 صورة");
   return { ok: true };
+});
+// المستخدم يُنهي العملية: «تمت بنجاح» → تُمسح رسائل الجلسة وصور الوصولات من التخزين (تبقى نصوص مؤرشفة للإدارة)،
+// «فشلت» → تذكير فوري للإدارة. لا يُسمح بالنجاح قبل أن تؤكد الإدارة الشحن فعلاً.
+exports.topupResolve = onCall({ region: "europe-west1", memory: "256MiB", maxInstances: 20 }, async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
+  const uid = req.auth.uid;
+  if (uid.startsWith("admin_")) throw new HttpsError("permission-denied", "غير مسموح");
+  const ok = req.data?.outcome === "ok";
+  const tref = db.collection("topup_chats").doc(uid);
+  const t = await tref.get();
+  if (!t.exists) throw new HttpsError("not-found", "لا توجد محادثة");
+  const T = t.data();
+  if (!ok) {
+    await rateLimit("tpf:" + uid, 4, 3600000, "أرسلت تذكيرات كثيرة، انتظر قليلاً");
+    await topupPost(uid, { from: "user", text: "⚠️ أبلغ المستخدم أن الرصيد لم يصله بعد — يرجى استكمال الإجراء" }, "admin");
+    await tref.set({ needsAttention: true }, { merge: true });
+    await notifyAdmins(T.admins || [], "⚠️ شحن لم يكتمل", `${T.name || "مستخدم"} يقول إن الرصيد لم يصله`, { type: "topup" });
+    return { ok: true, outcome: "fail" };
+  }
+  if (!T.lastCreditAt) throw new HttpsError("failed-precondition", "لم تؤكد الإدارة الشحن بعد");
+  let n = 0;
+  for (let i = 0; i < 10; i++) {
+    const snap = await tref.collection("msgs").orderBy("createdAt", "desc").limit(200).get();
+    const live = snap.docs.filter((d) => d.data().archived !== true);
+    if (!live.length) break;
+    const batch = db.batch();
+    live.forEach((d) => batch.update(d.ref, { archived: true, archivedAt: FV.serverTimestamp(), img: FV.delete() }));
+    await batch.commit();
+    n += live.length;
+  }
+  await tref.set({ status: "closed", closedAt: FV.serverTimestamp(), unreadUser: 0, unreadAdmin: 0, needsAttention: false, lastCreditAt: FV.delete(), lastText: "✅ اكتملت العملية", lastAt: FV.serverTimestamp(), lastFrom: "system" }, { merge: true });
+  return { ok: true, outcome: "ok", cleared: n };
 });
 exports.topupRead = onCall({ region: "europe-west1", maxInstances: 30 }, async (req) => {
   if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
