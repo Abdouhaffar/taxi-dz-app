@@ -183,9 +183,9 @@ function SendSheet({ C, t, rtl, myNo, onClose }) {
 
 // ---------- شحن الرصيد عبر محادثة مع الإدارة (وصل بريدي موب / بنك) ----------
 const TP = {
-  ar: { btn: "شحن الرصيد", title: "شحن الرصيد", how: "١) حوّل المبلغ عبر بريدي موب أو البنك إلى الحساب أدناه.\n٢) صوّر لقطة شاشة للوصل.\n٣) أرسلها هنا مع رقم محفظتك، وستشحن الإدارة حسابك.", noInfo: "ستجد بيانات الدفع من الإدارة هنا قريباً. يمكنك مراسلتهم الآن.", my: "رقم محفظتك", copy: "نسخ", ph: "اكتب رسالة…", send: "إرسال", img: "📷 صورة الوصل", empty: "ابدأ بإرسال صورة الوصل", close: "إغلاق", sending: "جارٍ الإرسال…", admin: "الإدارة", needWil: "اختر ولايتك أولاً", wil: "ولايتك (تتولى شحنك إدارة ولايتك)", warn: "لا تُرسل أي رمز سري أو كود حسابك لأحد، حتى للإدارة." },
-  fr: { btn: "Recharger", title: "Recharger le solde", how: "1) Payez via BaridiMob ou la banque sur le compte ci-dessous.\n2) Faites une capture du reçu.\n3) Envoyez-la ici avec votre n° de portefeuille.", noInfo: "Les coordonnées de paiement seront affichées ici. Vous pouvez écrire à l'administration.", my: "Votre n° de portefeuille", copy: "Copier", ph: "Écrire un message…", send: "Envoyer", img: "📷 Reçu", empty: "Commencez par envoyer le reçu", close: "Fermer", sending: "Envoi…", admin: "Administration", needWil: "Choisissez votre wilaya", wil: "Votre wilaya", warn: "Ne communiquez jamais votre code secret, même à l'administration." },
-  en: { btn: "Top up", title: "Top up balance", how: "1) Pay via BaridiMob or bank to the account below.\n2) Take a screenshot of the receipt.\n3) Send it here with your wallet number.", noInfo: "Payment details will appear here. You can message the admin now.", my: "Your wallet number", copy: "Copy", ph: "Type a message…", send: "Send", img: "📷 Receipt photo", empty: "Start by sending your receipt", close: "Close", sending: "Sending…", admin: "Admin", needWil: "Choose your wilaya first", wil: "Your wilaya", warn: "Never share your secret code with anyone, including admins." },
+  ar: { btn: "شحن الرصيد", title: "شحن الرصيد", how: "١) حوّل المبلغ عبر بريدي موب أو البنك إلى الحساب أدناه.\n٢) صوّر لقطة شاشة للوصل.\n٣) أرسلها هنا مع رقم محفظتك، وستشحن الإدارة حسابك.", noInfo: "ستجد بيانات الدفع من الإدارة هنا قريباً. يمكنك مراسلتهم الآن.", my: "رقم محفظتك", copy: "نسخ", ph: "اكتب رسالة…", send: "إرسال", img: "📷 صورة الوصل", empty: "ابدأ بإرسال صورة الوصل", close: "إغلاق", sending: "جارٍ الإرسال…", admin: "الإدارة", needWil: "اختر ولايتك أولاً", okBtn: "✅ وصلني الرصيد — إنهاء العملية", failBtn: "⚠️ لم يصلني الرصيد", remindBtn: "🔔 ذكّر الإدارة بإكمال الشحن", okConfirm: "سيتم مسح هذه المحادثة والوصل نهائياً من حسابك. تأكيد؟", failDone: "تم إبلاغ الإدارة، سيكملون الإجراء قريباً", doneTip: "بعد وصول الرصيد اضغط «إنهاء العملية» ليُمسح الوصل من هاتفك وحسابك.", wil: "ولايتك (تتولى شحنك إدارة ولايتك)", warn: "لا تُرسل أي رمز سري أو كود حسابك لأحد، حتى للإدارة." },
+  fr: { btn: "Recharger", title: "Recharger le solde", how: "1) Payez via BaridiMob ou la banque sur le compte ci-dessous.\n2) Faites une capture du reçu.\n3) Envoyez-la ici avec votre n° de portefeuille.", noInfo: "Les coordonnées de paiement seront affichées ici. Vous pouvez écrire à l'administration.", my: "Votre n° de portefeuille", copy: "Copier", ph: "Écrire un message…", send: "Envoyer", img: "📷 Reçu", empty: "Commencez par envoyer le reçu", close: "Fermer", sending: "Envoi…", admin: "Administration", needWil: "Choisissez votre wilaya", okBtn: "✅ Solde reçu — terminer", failBtn: "⚠️ Solde non reçu", remindBtn: "🔔 Relancer l'administration", okConfirm: "Cette conversation et le reçu seront supprimés définitivement. Confirmer ?", failDone: "L'administration a été prévenue", doneTip: "Une fois le solde reçu, appuyez sur « Terminer » pour supprimer le reçu.", wil: "Votre wilaya", warn: "Ne communiquez jamais votre code secret, même à l'administration." },
+  en: { btn: "Top up", title: "Top up balance", how: "1) Pay via BaridiMob or bank to the account below.\n2) Take a screenshot of the receipt.\n3) Send it here with your wallet number.", noInfo: "Payment details will appear here. You can message the admin now.", my: "Your wallet number", copy: "Copy", ph: "Type a message…", send: "Send", img: "📷 Receipt photo", empty: "Start by sending your receipt", close: "Close", sending: "Sending…", admin: "Admin", needWil: "Choose your wilaya first", okBtn: "✅ Balance received — finish", failBtn: "⚠️ Balance not received", remindBtn: "🔔 Remind admin", okConfirm: "This chat and the receipt will be permanently deleted. Confirm?", failDone: "Admin has been notified", doneTip: "Once your balance arrives, tap Finish to delete the receipt.", wil: "Your wilaya", warn: "Never share your secret code with anyone, including admins." },
 };
 function TopupSheet({ uid, C, lang, rtl, onClose }) {
   const t = TP[lang] || TP.ar;
@@ -202,7 +202,7 @@ function TopupSheet({ uid, C, lang, rtl, onClose }) {
   const endRef = useRef(null);
   useEffect(() => {
     const u1 = onSnapshot(query(collection(db, "topup_chats", uid, "msgs"), orderBy("createdAt", "desc"), limit(60)), (s) => {
-      setMsgs(s.docs.map((d) => ({ id: d.id, ...d.data() })).reverse());
+      setMsgs(s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((m) => m.archived !== true).reverse());
       call("topupRead")().catch(() => {});
     }, () => {});
     const u2 = onSnapshot(doc(db, "settings", "topupInfo"), (s) => setInfo(s.exists() ? String(s.data().text || "") : ""), () => {});
@@ -221,6 +221,17 @@ function TopupSheet({ uid, C, lang, rtl, onClose }) {
     setBusy(true); setErr("");
     try { await call("topupSend")({ text: text.trim(), imageB64: img || undefined, wilaya: wil }); setText(""); setImg(""); }
     catch (x) { setErr(x.message || "تعذر الإرسال"); }
+    setBusy(false);
+  };
+  const hasCredit = msgs.some((m) => m.from === "system");
+  const hasUser = msgs.some((m) => m.from === "user");
+  const [note, setNote] = useState("");
+  const resolve = async (outcome) => {
+    if (busy) return;
+    if (outcome === "ok" && !window.confirm(t.okConfirm)) return;
+    setBusy(true); setErr(""); setNote("");
+    try { await call("topupResolve")({ outcome }); if (outcome === "ok") onClose(); else setNote(t.failDone); }
+    catch (x) { setErr(x.message || "تعذر التنفيذ"); }
     setBusy(false);
   };
   const copy = () => { try { navigator.clipboard?.writeText(normNo(myNo)); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch (e) {} };
@@ -264,6 +275,22 @@ function TopupSheet({ uid, C, lang, rtl, onClose }) {
           })}
           <div ref={endRef} />
         </div>
+        {(hasCredit || hasUser) && (
+          <div style={{ padding: "8px 12px", borderTop: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: 6 }}>
+            {hasCredit ? (
+              <>
+                <div style={{ fontSize: 11, color: C.textMuted }}>{t.doneTip}</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={() => resolve("ok")} disabled={busy} style={{ flex: 1, border: "none", background: "#22c55e", color: "#fff", borderRadius: 12, padding: "11px 8px", fontWeight: 900, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}>{t.okBtn}</button>
+                  <button onClick={() => resolve("fail")} disabled={busy} style={{ flex: 1, border: "none", background: "#f59e0b", color: "#fff", borderRadius: 12, padding: "11px 8px", fontWeight: 900, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}>{t.failBtn}</button>
+                </div>
+              </>
+            ) : (
+              <button onClick={() => resolve("fail")} disabled={busy} style={{ border: `1px solid ${C.border}`, background: C.card, color: C.text, borderRadius: 12, padding: "9px 8px", fontWeight: 800, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit" }}>{t.remindBtn}</button>
+            )}
+            {note && <div style={{ fontSize: 12, color: "#16a34a" }}>{note}</div>}
+          </div>
+        )}
         {img && (
           <div style={{ padding: "6px 14px", display: "flex", alignItems: "center", gap: 10, borderTop: `1px solid ${C.border}` }}>
             <img src={img} alt="" style={{ height: 54, borderRadius: 8 }} />
