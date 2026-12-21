@@ -1,6 +1,7 @@
 // الدعم والمساعدة: قائمة منسدلة (☰) + أقسام قابلة للطي. لا شيء منها ظاهر في الواجهة الرئيسية.
 // بيانات التواصل تُضبط من لوحة الأدمن (settings/support) — لا أرقام داخل الكود.
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { doc, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
 
@@ -78,23 +79,42 @@ export function SupportItems({ C, lang = "ar", role = "", uid = "", onDone }) {
   );
 }
 
-// ---------- زر القائمة المنسدلة (☰) ----------
+// ---------- لوحة سفلية يتحكم المستخدم بحجمها بسحب المقبض، ومحتواها قابل للتمرير ----------
+export function DragSheet({ base = {}, children, initH = null, handleColor = "#d4d4d4" }) {
+  const [h, setH] = useState(initH);
+  const st = useRef(null);
+  const down = (e) => { const el = e.currentTarget.parentElement; st.current = { y: e.clientY, h: el.getBoundingClientRect().height }; try { e.currentTarget.setPointerCapture(e.pointerId); } catch (x) {} };
+  const move = (e) => { if (!st.current) return; setH(Math.max(150, Math.min(window.innerHeight * 0.92, st.current.h + (st.current.y - e.clientY)))); };
+  const up = () => { st.current = null; };
+  return (
+    <div style={{ ...base, height: h || undefined, maxHeight: "92vh", overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch" }}>
+      <div onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} style={{ position: "sticky", top: -10, zIndex: 2, touchAction: "none", cursor: "grab", padding: "10px 0 14px", margin: "-10px 0 0", background: base.background || "transparent" }}>
+        <div style={{ width: 44, height: 5, borderRadius: 3, background: handleColor, margin: "0 auto" }} />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+// ---------- زر القائمة (☰) + لوحة منسدلة من الأسفل فوق كل شيء ----------
 export function HelpMenu({ C, lang = "ar", role = "", uid = "", style = {} }) {
   const [open, setOpen] = useState(false);
   const t = S[lang] || S.ar;
   const rtl = lang === "ar";
   return (
     <>
-      <button aria-label={t.menu} onClick={() => setOpen((o) => !o)} style={{ width: 46, height: 46, borderRadius: "50%", background: C.card, border: "none", boxShadow: "0 4px 16px rgba(0,0,0,0.18)", cursor: "pointer", fontSize: 20, color: C.text, display: "flex", alignItems: "center", justifyContent: "center", ...style }}>{open ? "✕" : "☰"}</button>
-      {open && (
-        <>
-          <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 998, background: "rgba(0,0,0,0.25)" }} />
-          <div style={{ position: "fixed", top: 70, insetInlineEnd: 16, width: "min(320px, calc(100vw - 32px))", maxHeight: "75vh", overflowY: "auto", zIndex: 999, background: C.card, borderRadius: 18, border: `1px solid ${C.border}`, boxShadow: "0 12px 40px rgba(0,0,0,0.3)", padding: 12, direction: rtl ? "rtl" : "ltr" }}>
-            <div style={{ fontWeight: 900, fontSize: 15, color: C.text, padding: "4px 6px 10px" }}>🛟 {t.help}</div>
+      <button aria-label={t.menu} onClick={() => setOpen(true)} style={{ width: 46, height: 46, borderRadius: "50%", background: C.card, border: "none", boxShadow: "0 4px 16px rgba(0,0,0,0.18)", cursor: "pointer", fontSize: 20, color: C.text, display: "flex", alignItems: "center", justifyContent: "center", ...style }}>☰</button>
+      {open && createPortal(
+        <div style={{ position: "fixed", inset: 0, zIndex: 100000 }}>
+          <div onClick={() => setOpen(false)} style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.4)" }} />
+          <DragSheet initH={Math.round(window.innerHeight * 0.62)} handleColor={C.border || "#d4d4d4"} base={{ position: "absolute", left: 0, right: 0, bottom: 0, background: C.card, borderRadius: "24px 24px 0 0", boxShadow: "0 -12px 40px rgba(0,0,0,0.35)", padding: "10px 16px calc(env(safe-area-inset-bottom,0px) + 24px)", direction: rtl ? "rtl" : "ltr" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "2px 4px 12px" }}>
+              <div style={{ fontWeight: 900, fontSize: 16, color: C.text }}>🛟 {t.help}</div>
+              <button onClick={() => setOpen(false)} style={{ border: "none", background: C.soft || "transparent", color: C.text, borderRadius: 10, padding: "6px 12px", cursor: "pointer", fontFamily: "inherit", fontSize: 13 }}>{t.close}</button>
+            </div>
             <SupportItems C={C} lang={lang} role={role} uid={uid} onDone={() => setOpen(false)} />
-          </div>
-        </>
-      )}
+          </DragSheet>
+        </div>, document.body)}
     </>
   );
 }
