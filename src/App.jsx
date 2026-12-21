@@ -30,7 +30,7 @@ import { GoogleMap, useJsApiLoader, Marker, DirectionsRenderer, Autocomplete } f
 const DriverDashboard = lazy(()=>import("./DriverDashboard2"));
 import { ShareButton, TierProgress } from "./ReferralShare";
 import { Avatar, PhotoSheet } from "./ProfilePhoto";
-import { HelpMenu } from "./Support";
+import { HelpMenu, DragSheet } from "./Support";
 import { SavedPlacesBar, SchedulePicker, scheduleToTimestamp, scheduleValid, PromoBox, OffersBanner, UpcomingRides, HistoryScreen } from "./PassengerExtras";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
@@ -1825,13 +1825,13 @@ function PassengerApp({ onLogout, user, lang, setLang }) {
       <div style={{ position:"fixed",top:0,left:0,right:0,zIndex:20,padding:"14px 16px",display:"flex",flexDirection:isRTL?"row":"row-reverse",justifyContent:"space-between",alignItems:"center",pointerEvents:"none" }}>
         <div style={{ display:"flex",gap:10,pointerEvents:"auto" }}>
           <button onClick={onLogout} aria-label="logout" style={{ width:46,height:46,borderRadius:"50%",background:C.card,border:"none",boxShadow:"0 4px 16px rgba(0,0,0,0.18)",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center" }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={C.text} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></button>
+          <HelpMenu C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} role="passenger" uid={user?.uid} />
         </div>
-        <div style={{ pointerEvents:"auto" }}><HelpMenu C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} role="passenger" uid={user?.uid} /></div>
+        <div style={{ width:46 }} />
       </div>
       {showPhoto&&<PhotoSheet photo={passengerData?.photoURL} name={passengerName} lang={lang==="fr"||lang==="en"?lang:"ar"} onSave={savePhoto} onClose={()=>setShowPhoto(false)} />}
       {/* اللوحة السفلية */}
-      <div style={{ position:"fixed",left:0,right:0,bottom:0,zIndex:20,background:C.card,borderRadius:"28px 28px 0 0",boxShadow:"0 -10px 40px rgba(0,0,0,0.14)",padding:"10px 20px calc(env(safe-area-inset-bottom,0px) + 22px)",animation:"sheetUp .5s cubic-bezier(.2,.8,.2,1) both" }}>
-        <div style={{ width:40,height:4,borderRadius:2,background:"#d4d4d4",margin:"0 auto 14px" }} />
+      <DragSheet handleColor="#d4d4d4" base={{ position:"fixed",left:0,right:0,bottom:0,zIndex:20,background:C.card,borderRadius:"28px 28px 0 0",boxShadow:"0 -10px 40px rgba(0,0,0,0.14)",padding:"10px 20px calc(env(safe-area-inset-bottom,0px) + 22px)",animation:"sheetUp .5s cubic-bezier(.2,.8,.2,1) both" }}>
         <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12 }}>
             <div onClick={()=>setShowPhoto(true)} style={{ position:"relative",cursor:"pointer" }}>
@@ -1868,7 +1868,7 @@ function PassengerApp({ onLogout, user, lang, setLang }) {
           ))}
         </div>
         <div style={{ height:24 }} />
-      </div>
+      </DragSheet>
     </div>
   );
 
