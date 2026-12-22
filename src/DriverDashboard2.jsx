@@ -628,9 +628,9 @@ function InputField({ label, value, onChange, placeholder, type="text", dir="rtl
   );
 }
 
-const compressToBase64=(file,maxWidth=800)=>new Promise((resolve,reject)=>{
+const compressToBase64=(file,maxWidth=720)=>new Promise((resolve,reject)=>{
   const reader=new FileReader();
-  reader.onload=ev=>{ const img=new Image(); img.onload=()=>{ const canvas=document.createElement("canvas"); let{width,height}=img; if(width>maxWidth){height=(height*maxWidth)/width;width=maxWidth;} canvas.width=width;canvas.height=height;canvas.getContext("2d").drawImage(img,0,0,width,height); resolve(canvas.toDataURL("image/jpeg",0.7)); }; img.onerror=reject; img.src=ev.target.result; };
+  reader.onload=ev=>{ const img=new Image(); img.onload=()=>{ const canvas=document.createElement("canvas"); let{width,height}=img; if(width>maxWidth){height=(height*maxWidth)/width;width=maxWidth;} canvas.width=width;canvas.height=height;canvas.getContext("2d").drawImage(img,0,0,width,height); resolve(canvas.toDataURL("image/jpeg",0.6)); }; img.onerror=reject; img.src=ev.target.result; };
   reader.onerror=reject; reader.readAsDataURL(file);
 });
 
@@ -661,7 +661,7 @@ function PhotoUpload({ label, preview, onSelect, required=true }) {
 }
 
 // ===== VERIFICATION FORM =====
-function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate=false }) {
+function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate=false, onSwitchRole }) {
   const [step,setStep]=useState(isUpdate?1:0);
   const [saving,setSaving]=useState(false);
   const [error,setError]=useState("");
@@ -687,6 +687,10 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
   const [carSideB64,setCarSideB64]=useState(null);
   const [grayCardB64,setGrayCardB64]=useState(null);
   const [licenseB64,setLicenseB64]=useState(null);
+  const [insuranceB64,setInsuranceB64]=useState(null);
+  const [taxiPermitB64,setTaxiPermitB64]=useState(null);
+  const [inspectionB64,setInspectionB64]=useState(null);
+  const isTaxi=driverType==="تاكسي";
 
   const isManualBrand=carBrand==="أخرى (أدخل يدوياً)";
   const finalBrand=isManualBrand?carBrandManual:carBrand;
@@ -697,8 +701,9 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
   const validateStep=()=>{
     if(step===0&&(!gender||!firstName||!lastName||!birthDate||!wilaya)){setError("يرجى إكمال جميع الحقول ⚠️");return false;}
     if(step===1&&(!carYear||!finalBrand||!finalModel||!carColor||!plateNumber||!ownerConfirm)){setError("يرجى إكمال بيانات السيارة ⚠️");return false;}
-    if(step===2&&!isUpdate&&(!carFrontB64||!carSideB64||!grayCardB64)){setError("يرجى رفع الصور الإلزامية ⚠️");return false;}
-    if(step===2&&isUpdate&&!grayCardB64){setError("يرجى رفع صورة البطاقة الرمادية الجديدة ⚠️");return false;}
+    if(step===0&&!hasLicense){setError("رخصة السياقة السارية شرط للتسجيل كسائق ⚠️");return false;}
+    if(step===2&&!isUpdate&&(!selfieB64||!licenseB64||!carFrontB64||!carSideB64||!grayCardB64||!insuranceB64||(isTaxi&&!taxiPermitB64))){setError("يرجى رفع جميع الوثائق الإلزامية (المعلَّمة *) ⚠️");return false;}
+    if(step===2&&isUpdate&&(!grayCardB64||!insuranceB64||!carFrontB64||!carSideB64)){setError("عند تغيير السيارة: ارفع البطاقة الرمادية والتأمين وصورتَي السيارة ⚠️");return false;}
     return true;
   };
   const handleSubmit=async()=>{
@@ -717,13 +722,13 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
     }
     setSaving(true);setError("");
     try {
-      const updateData={ verificationStatus:"pending",carYear,carBrand:finalBrand,carModel:finalModel,carColor,plateNumber:plateNumber.trim().toUpperCase(),ownerConfirm,hasLicense,hasCar,grayCardUrl:grayCardB64,rejectionReason:null,submittedAt:serverTimestamp() };
+      const updateData={ verificationStatus:"pending",carYear,carBrand:finalBrand,carModel:finalModel,carColor,plateNumber:plateNumber.trim().toUpperCase(),ownerConfirm,hasLicense,hasCar,grayCardUrl:grayCardB64,insuranceUrl:insuranceB64,inspectionUrl:inspectionB64||null,rejectionReason:null,submittedAt:serverTimestamp() };
       if(!isUpdate){
         const finalFirstName = existingData?.firstName || firstName;
         const finalLastName = existingData?.lastName || lastName;
-        Object.assign(updateData,{ uid,email:userEmail||"",name:`${finalFirstName} ${finalLastName}`,firstName:finalFirstName,lastName:finalLastName,gender,birthDate,driverType,wilaya,daira,selfieUrl:selfieB64,carFrontUrl:carFrontB64,carSideUrl:carSideB64,licenseUrl:licenseB64||null,role:"driver",isOnline:false,location:null,rating:0,totalRatings:0,totalRides:0,points:0 });
+        Object.assign(updateData,{ uid,email:userEmail||"",name:`${finalFirstName} ${finalLastName}`,firstName:finalFirstName,lastName:finalLastName,gender,birthDate,driverType,wilaya,daira,selfieUrl:selfieB64,carFrontUrl:carFrontB64,carSideUrl:carSideB64,licenseUrl:licenseB64,taxiPermitUrl:taxiPermitB64||null,role:"driver",isOnline:false,location:null,rating:0,totalRatings:0,totalRides:0,points:0 });
       }
-      else { if(selfieB64) updateData.selfieUrl=selfieB64; if(carFrontB64) updateData.carFrontUrl=carFrontB64; if(carSideB64) updateData.carSideUrl=carSideB64; if(licenseB64) updateData.licenseUrl=licenseB64; }
+      else { if(selfieB64) updateData.selfieUrl=selfieB64; if(carFrontB64) updateData.carFrontUrl=carFrontB64; if(carSideB64) updateData.carSideUrl=carSideB64; if(licenseB64) updateData.licenseUrl=licenseB64; if(taxiPermitB64) updateData.taxiPermitUrl=taxiPermitB64; }
       await setDoc(doc(db,"drivers",uid),updateData,{merge:true});
       onDone();
     } catch(err){setError("خطأ: "+(err.message||"حاول مرة أخرى"));}
@@ -736,6 +741,7 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
     <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl" }}>
       <div style={{ background:C.card,padding:"48px 20px 20px",borderBottom:`1px solid ${C.border}` }}>
         <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>{isUpdate?"تحديث بيانات السيارة":"توثيق حساب السائق"}</div>
+        {onSwitchRole&&!isUpdate&&<button onClick={()=>onSwitchRole("passenger")} style={{ float:"left",background:"none",border:`1px solid ${C.border}`,borderRadius:10,padding:"6px 12px",color:C.textMuted,fontFamily:"inherit",fontSize:12,cursor:"pointer" }}>🧍 العودة لحساب الراكب</button>}
         <div style={{ fontSize:20,fontWeight:900,color:C.text,marginBottom:16 }}>{STEPS[step].icon} {STEPS[step].label}</div>
         <div style={{ display:"flex",gap:6 }}>{stepsToShow.map((s,i)=><div key={s.id} style={{ flex:1,height:4,borderRadius:2,background:i<=currentStepIdx?C.orange:C.border,transition:"all 0.3s" }} />)}</div>
       </div>
@@ -778,12 +784,16 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
           <SelectField label="هل تملك إذن باستخدام السيارة؟" value={ownerConfirm} onChange={setOwnerConfirm} placeholder="اختر" options={["نعم، أنا المالك","نعم، لديّ إذن المالك"]} />
         </>)}
         {step===2&&(<>
-          {isUpdate&&<div style={{ background:`${C.blue}15`,borderRadius:12,padding:"10px 14px",marginBottom:16,border:`1px solid ${C.blue}44` }}><div style={{ fontSize:12,color:C.blue,fontWeight:600 }}>📌 البطاقة الرمادية إلزامية · باقي الصور اختيارية</div></div>}
-          <PhotoUpload label="🤳 صورة شخصية (سيلفي)" preview={selfieB64} onSelect={e=>handlePhoto(e,setSelfieB64)} required={false} />
-          <PhotoUpload label="🚗 صورة السيارة من الأمام" preview={carFrontB64} onSelect={e=>handlePhoto(e,setCarFrontB64)} required={!isUpdate} />
-          <PhotoUpload label="🚗 صورة السيارة من الجانب" preview={carSideB64} onSelect={e=>handlePhoto(e,setCarSideB64)} required={!isUpdate} />
-          <PhotoUpload label="📄 البطاقة الرمادية" preview={grayCardB64} onSelect={e=>handlePhoto(e,setGrayCardB64)} required={true} />
-          <PhotoUpload label="🪪 رخصة السياقة" preview={licenseB64} onSelect={e=>handlePhoto(e,setLicenseB64)} required={false} />
+          {isUpdate&&<div style={{ background:`${C.blue}15`,borderRadius:12,padding:"10px 14px",marginBottom:16,border:`1px solid ${C.blue}44` }}><div style={{ fontSize:12,color:C.blue,fontWeight:600 }}>📌 عند تغيير السيارة: البطاقة الرمادية والتأمين وصورتا السيارة إلزامية</div></div>}
+          <div style={{ fontSize:12,color:C.textMuted,marginBottom:12,lineHeight:1.7 }}>الوثائق المعلَّمة بـ * إلزامية. تُستعمل للتحقق من هويتك وسيارتك فقط ولا تُعرض للركاب.</div>
+          <PhotoUpload label="🤳 صورة شخصية واضحة للوجه *" preview={selfieB64} onSelect={e=>handlePhoto(e,setSelfieB64)} required={!isUpdate} />
+          <PhotoUpload label="🪪 رخصة السياقة (الوجه الأمامي) *" preview={licenseB64} onSelect={e=>handlePhoto(e,setLicenseB64)} required={!isUpdate} />
+          <PhotoUpload label="📄 البطاقة الرمادية *" preview={grayCardB64} onSelect={e=>handlePhoto(e,setGrayCardB64)} required={true} />
+          <PhotoUpload label="🛡️ شهادة التأمين السارية *" preview={insuranceB64} onSelect={e=>handlePhoto(e,setInsuranceB64)} required={true} />
+          <PhotoUpload label="🚗 صورة السيارة من الأمام (اللوحة ظاهرة) *" preview={carFrontB64} onSelect={e=>handlePhoto(e,setCarFrontB64)} required={true} />
+          <PhotoUpload label="🚗 صورة السيارة من الجانب *" preview={carSideB64} onSelect={e=>handlePhoto(e,setCarSideB64)} required={true} />
+          {isTaxi&&<PhotoUpload label="🚖 رخصة استغلال سيارة الأجرة *" preview={taxiPermitB64} onSelect={e=>handlePhoto(e,setTaxiPermitB64)} required={!isUpdate} />}
+          <PhotoUpload label="🔧 شهادة المراقبة التقنية (اختياري)" preview={inspectionB64} onSelect={e=>handlePhoto(e,setInspectionB64)} required={false} />
         </>)}
         {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"12px 16px",color:C.red,fontSize:13,marginBottom:16,border:`1px solid ${C.red}44`,textAlign:"center" }}>{error}</div>}
         <div style={{ display:"flex",gap:10,marginTop:8 }}>
@@ -816,7 +826,7 @@ function useDriverStatus(uid) {
   return{status,data,loading};
 }
 
-function PendingView({onLogout}) {
+function PendingView({onLogout,onSwitchRole}) {
   return (
     <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl",display:"flex",alignItems:"center",justifyContent:"center",padding:24 }}>
       <div style={{ background:C.card,borderRadius:24,padding:40,textAlign:"center",maxWidth:360,width:"100%",border:`1px solid ${C.border}` }}>
@@ -824,6 +834,7 @@ function PendingView({onLogout}) {
         <div style={{ fontSize:72,marginBottom:16 }}>⏳</div>
         <div style={{ fontWeight:900,fontSize:22,color:C.text,marginBottom:12 }}>طلبك قيد المراجعة</div>
         <div style={{ fontSize:14,color:C.textMuted,lineHeight:1.8,marginBottom:20 }}>تم إرسال بياناتك للأدمن.<br/>عادةً <span style={{ color:C.orange,fontWeight:700 }}>24-48 ساعة</span></div>
+        {onSwitchRole&&<button onClick={()=>onSwitchRole("passenger")} style={{ background:C.green,border:"none",borderRadius:12,padding:"12px 22px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:14,marginBottom:10,display:"block",marginInline:"auto" }}>🧍 استعمل حساب الراكب أثناء المراجعة</button>}
         <button onClick={onLogout} style={{ background:"none",border:`1px solid ${C.border}`,borderRadius:10,padding:"10px 20px",color:C.textMuted,fontFamily:"inherit",cursor:"pointer",fontSize:13 }}>🚪 تسجيل الخروج</button>
       </div>
     </div>
@@ -1036,7 +1047,7 @@ function DriverWalletScreen({ uid, driverData, onBack, onOpenEarnings }) {
   );
 }
 
-export default function DriverDashboard({ user, onLogout }) {
+export default function DriverDashboard({ user, onLogout, onSwitchRole }) {
   usePricing();
   const {isLoaded}=useJsApiLoader({googleMapsApiKey:process.env.REACT_APP_GOOGLE_MAPS_KEY||"",libraries:LIBRARIES,language:"ar",region:"DZ"});
   const {status,data,loading}=useDriverStatus(user?.uid);
@@ -1354,9 +1365,9 @@ export default function DriverDashboard({ user, onLogout }) {
 
   if(loading) return <div style={{ minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif" }}><div style={{ textAlign:"center" }}><img src="/logo192.png" alt="" style={{ width:80,height:80,objectFit:"contain",marginBottom:16 }} onError={e=>e.target.style.display="none"} /><div style={{ color:C.textMuted,fontSize:14 }}>جارٍ التحقق...</div></div></div>;
   if(status==="none"&&prefillLoading) return <div style={{ minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif" }}><div style={{ textAlign:"center" }}><img src="/logo192.png" alt="" style={{ width:80,height:80,objectFit:"contain",marginBottom:16 }} onError={e=>e.target.style.display="none"} /><div style={{ color:C.textMuted,fontSize:14 }}>جارٍ التحقق...</div></div></div>;
-  if(status==="none") return <DriverVerificationForm uid={user?.uid} userEmail={user?.email} existingData={passengerPrefill} onDone={()=>{}} isUpdate={false} />;
+  if(status==="none") return <DriverVerificationForm uid={user?.uid} userEmail={user?.email} existingData={passengerPrefill} onDone={()=>{}} isUpdate={false} onSwitchRole={onSwitchRole} />;
   if(status==="rejected") return <RejectedView data={data} onRetry={handleRetry} />;
-  if(status==="pending") return <PendingView onLogout={onLogout} />;
+  if(status==="pending") return <PendingView onLogout={onLogout} onSwitchRole={onSwitchRole} />;
   if(showChangeVehicle) return <DriverVerificationForm uid={user?.uid} userEmail={user?.email} existingData={data} onDone={()=>setShowChangeVehicle(false)} isUpdate={true} />;
   if(kicked) return <KickedScreen onLogout={onLogout} lang="ar" />;
   if(block.blocked) return <AccountBlockedScreen info={block} onLogout={onLogout} lang="ar" />;
@@ -1634,6 +1645,11 @@ export default function DriverDashboard({ user, onLogout }) {
               <Collapsible C={C} icon="🛟" title="المساعدة والدعم">
                 <SupportItems C={C} lang="ar" role="driver" uid={user?.uid} />
               </Collapsible>
+              {onSwitchRole&&<button onClick={()=>onSwitchRole("passenger")} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",textAlign:"right",display:"flex",alignItems:"center",gap:14 }}>
+                <span style={{ fontSize:22 }}>🧍</span>
+                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>التبديل إلى حساب الراكب</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>نفس الحساب ونفس المحفظة</div></div>
+                <span style={{ color:C.textMuted }}>←</span>
+              </button>}
               <button onClick={onLogout} style={{ background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:16,padding:16,color:C.red,fontFamily:"inherit",fontWeight:800,fontSize:15,cursor:"pointer" }}>🚪 تسجيل الخروج</button>
               <LegalLinks lang="ar" dark={false} />
             </div>
