@@ -629,7 +629,7 @@ function SOSButton({ passengerName, bookingId }) {
     setPressed(true);
     navigator.geolocation?.getCurrentPosition(async pos=>{
       const loc={lat:pos.coords.latitude,lng:pos.coords.longitude};
-      try{await addDoc(collection(db,"sos_alerts"),{passengerName,location:loc,bookingId,createdAt:serverTimestamp(),resolved:false});}catch(e){}
+      try{await addDoc(collection(db,"sos_alerts"),{passengerId:user?.uid||null,passengerName,location:loc,bookingId,createdAt:serverTimestamp(),resolved:false});}catch(e){}
       window.open(`https://api.whatsapp.com/send?text=🚨 طلب مساعدة طارئ من ${passengerName}! https://maps.google.com/?q=${loc.lat},${loc.lng}`,"_blank");
     });
     setTimeout(()=>setPressed(false),3000);
@@ -1411,7 +1411,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
 }
 
 // ===== PASSENGER APP =====
-function PassengerApp({ onLogout, user, lang, setLang }) {
+function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
   usePricing();
   const regions=useRegions();
   const t=T[lang];
@@ -1825,7 +1825,7 @@ function PassengerApp({ onLogout, user, lang, setLang }) {
       <div style={{ position:"fixed",top:0,left:0,right:0,zIndex:20,padding:"14px 16px",display:"flex",flexDirection:isRTL?"row":"row-reverse",justifyContent:"space-between",alignItems:"center",pointerEvents:"none" }}>
         <div style={{ display:"flex",gap:10,pointerEvents:"auto" }}>
           <button onClick={onLogout} aria-label="logout" style={{ width:46,height:46,borderRadius:"50%",background:C.card,border:"none",boxShadow:"0 4px 16px rgba(0,0,0,0.18)",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center" }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={C.text} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></button>
-          <HelpMenu C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} role="passenger" uid={user?.uid} />
+          <HelpMenu C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} role="passenger" uid={user?.uid} onSwitchRole={onSwitchRole} />
         </div>
         <div style={{ width:46 }} />
       </div>
@@ -2202,7 +2202,11 @@ export default function App() {
             try{
               const ds=await getDoc(doc(db,"drivers",u.uid));
               const st=ds.exists()?(ds.data().verificationStatus||"none"):"none";
-              if(st==="none"){setScreen("welcome");return;}
+              if(st==="none"){
+                const ps=await getDoc(doc(db,"passengers",u.uid));
+                if(ps.exists()){const pd=ps.data();if(pd.name)localStorage.setItem("taxidz_name",pd.name);if(pd.phone)localStorage.setItem("taxidz_phone",pd.phone);localStorage.setItem("taxidz_role","passenger");setRole("passenger");setScreen("app");return;}
+                setScreen("welcome");return;
+              }
             }catch(e){}
           }
           setRole(savedRole);setScreen("app");return;
@@ -2241,6 +2245,30 @@ export default function App() {
     try{ sessionStorage.removeItem("taxidz_pscreen"); sessionStorage.removeItem("taxidz_dview"); }catch(e){}
   };
 
+  // نفس الرقم = حساب واحد ومحفظة واحدة: التبديل بين الراكب والسائق دون تسجيل خروج.
+  // الملف المقابل يُنشأ بنفس المعرّف والاسم إن لم يوجد؛ السائق الجديد يبقى "غير موثَّق" ولا يستقبل طلبات حتى تعتمده الإدارة.
+  const handleSwitchRole=async target=>{
+    const uid=user?.uid; if(!uid||(target!=="driver"&&target!=="passenger")) return;
+    try{
+      const col=target==="driver"?"drivers":"passengers", other=target==="driver"?"passengers":"drivers";
+      const [t,o]=await Promise.all([getDoc(doc(db,col,uid)),getDoc(doc(db,other,uid))]);
+      const od=o.exists()?o.data():{};
+      if(!t.exists()){
+        await setDoc(doc(db,col,uid),{
+          uid,phone:od.phone||user.phoneNumber||"",name:od.name||"",role:target,
+          status:target==="driver"?"pending":"active",verificationStatus:target==="driver"?"none":null,
+          rating:0,totalRatings:0,totalRides:0,points:0,referralCode:`BRQ${uid.substring(0,6).toUpperCase()}`,referralCount:0,createdAt:serverTimestamp()
+        });
+      }
+      if(target==="passenger"){
+        const td=t.exists()?t.data():od;
+        if(td.name||od.name)localStorage.setItem("taxidz_name",td.name||od.name);
+        if(td.phone||od.phone)localStorage.setItem("taxidz_phone",td.phone||od.phone);
+      } else if(role==="driver"&&o.exists()){ try{ await setDoc(doc(db,"drivers",uid),{isOnline:false},{merge:true}); }catch(e){} }
+      localStorage.setItem("taxidz_role",target);
+      setRole(target);setScreen("app");
+    }catch(e){ console.error("switch role",e); alert("تعذّر التبديل، حاول مرة أخرى"); }
+  };
   const handleAuthSuccess=r=>{setRole(r);localStorage.setItem("taxidz_role",r);setScreen("app");};
 
   if(loadError) return <div style={{ minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:C.bg }}><div style={{ textAlign:"center" }}><div style={{ fontSize:48 }}>⚠️</div><div style={{ fontWeight:800,color:C.text }}>خطأ في الخريطة</div></div></div>;
@@ -2269,8 +2297,8 @@ export default function App() {
       {screen==="welcome"&&<WelcomeScreen onSelect={r=>{setRole(r);setScreen("auth");}} lang={lang} setLang={changeLang} />}
       {screen==="auth"&&<AuthForm role={role} onSuccess={handleAuthSuccess} onBack={()=>{setRole(null);setScreen("welcome");}} lang={lang} setLang={changeLang} resetGuardRef={resetGuardRef} />}
       {screen==="app"&&role&&user?.uid&&<AnnouncementGate uid={user.uid} role={role} C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} />}
-      {screen==="app"&&role==="passenger"&&<PassengerApp onLogout={handleLogout} user={user} lang={lang} setLang={changeLang} />}
-      {screen==="app"&&role==="driver"&&<Suspense fallback={<div style={{ minHeight:"100vh",background:C.bg }} />}><DriverDashboard user={user} onLogout={handleLogout} /></Suspense>}
+      {screen==="app"&&role==="passenger"&&<PassengerApp onLogout={handleLogout} user={user} lang={lang} setLang={changeLang} onSwitchRole={handleSwitchRole} />}
+      {screen==="app"&&role==="driver"&&<Suspense fallback={<div style={{ minHeight:"100vh",background:C.bg }} />}><DriverDashboard user={user} onLogout={handleLogout} onSwitchRole={handleSwitchRole} /></Suspense>}
     </div>
   );
 }
