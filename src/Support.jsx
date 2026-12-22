@@ -97,7 +97,7 @@ export function DragSheet({ base = {}, children, initH = null, handleColor = "#d
 }
 
 // ---------- زر القائمة (☰) + لوحة منسدلة من الأسفل فوق كل شيء ----------
-export function HelpMenu({ C, lang = "ar", role = "", uid = "", style = {} }) {
+export function HelpMenu({ C, lang = "ar", role = "", uid = "", style = {}, onSwitchRole }) {
   const [open, setOpen] = useState(false);
   const t = S[lang] || S.ar;
   const rtl = lang === "ar";
@@ -112,6 +112,15 @@ export function HelpMenu({ C, lang = "ar", role = "", uid = "", style = {} }) {
               <div style={{ fontWeight: 900, fontSize: 16, color: C.text }}>🛟 {t.help}</div>
               <button onClick={() => setOpen(false)} style={{ border: "none", background: C.soft || "transparent", color: C.text, borderRadius: 10, padding: "6px 12px", cursor: "pointer", fontFamily: "inherit", fontSize: 13 }}>{t.close}</button>
             </div>
+            {onSwitchRole && (
+              <button onClick={() => { setOpen(false); onSwitchRole("driver"); }} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, background: C.bg || "transparent", border: `1px solid ${C.border}`, borderRadius: 14, padding: "12px 14px", marginBottom: 12, cursor: "pointer", fontFamily: "inherit", color: C.text, textAlign: rtl ? "right" : "left" }}>
+                <span style={{ fontSize: 22 }}>🚖</span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 800, fontSize: 14 }}>{lang === "fr" ? "Passer au compte chauffeur" : lang === "en" ? "Switch to driver account" : "التبديل إلى حساب السائق"}</div>
+                  <div style={{ fontSize: 11, color: C.textMuted, marginTop: 2 }}>{lang === "fr" ? "Même compte, même portefeuille — vérification requise" : lang === "en" ? "Same account & wallet — verification required" : "نفس الحساب ونفس المحفظة — يتطلب توثيقاً"}</div>
+                </div>
+              </button>
+            )}
             <SupportItems C={C} lang={lang} role={role} uid={uid} onDone={() => setOpen(false)} />
           </DragSheet>
         </div>, document.body)}
