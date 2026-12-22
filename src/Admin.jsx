@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import WILAYAS from "./wilayas.json";
-import { WalletAdmin, BroadcastAdmin, TopupAdmin, AdminPush } from "./AdminExtras";
+import { WalletAdmin, BroadcastAdmin, TopupAdmin, AdminPush, UserProfileAdmin } from "./AdminExtras";
 import { searchUsersRemote, DashboardPro, LiveOps, RidesPanel, SafetyPanel, GlobalSearch, PricingPanel, RegionsPanel, PromosPanel, MissionsAdmin, AdsAdmin, ComplaintsPro, AccountsPanel, adminProStyles, useIsMobile } from "./AdminPro";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, signInWithCustomToken, sendPasswordResetEmail, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "firebase/auth";
@@ -275,6 +275,7 @@ function Sidebar({ tab, setTab, admin, onLogout, counts, isMobile, open, onClose
     { id: "ads", icon: "📢", label: "الإعلانات" },
     { id: "topups", icon: "🧾", label: "طلبات الشحن", badge: counts.unreadTopups },
     { id: "wallets", icon: "💳", label: "المحافظ والشحن" },
+    { id: "userview", icon: "👤", label: "ملف مستخدم" },
     { id: "broadcast", icon: "🔔", label: "إشعارات للمستخدمين" },
     { id: "reports", icon: "📈", label: "التقارير" },
     { id: "analytics", icon: "💹", label: "التحليلات" },
@@ -422,6 +423,14 @@ function DriversPanel({ drivers, isSuperAdmin, stats }) {
   };
 
   const approveDriver = async (id) => {
+    const sd = selected && selected.id === id ? selected : null;
+    if (sd) {
+      const need = [["selfieUrl", "السيلفي"], ["licenseUrl", "رخصة السياقة"], ["grayCardUrl", "البطاقة الرمادية"], ["insuranceUrl", "التأمين"], ["carFrontUrl", "صورة السيارة أمام"], ["carSideUrl", "صورة السيارة جانب"], ...(sd.driverType === "تاكسي" ? [["taxiPermitUrl", "رخصة التاكسي"]] : [])].filter(([k]) => !sd[k]).map(([, n]) => n);
+      if (need.length) {
+        if (!isSuperAdmin) { alert("لا يمكن القبول — وثائق ناقصة: " + need.join("، ")); return; }
+        if (!window.confirm("وثائق ناقصة: " + need.join("، ") + "\nهل تقبل السائق رغم ذلك؟")) return;
+      }
+    }
     setLoading(true);
     try { await updateDoc(doc(db, "drivers", id), { verificationStatus: "approved", approvedAt: serverTimestamp() }); }
     catch (e) { showErr(e, "قبول السائق"); }
@@ -553,6 +562,9 @@ function DriversPanel({ drivers, isSuperAdmin, stats }) {
             { label: "السيارة من الجانب", url: selected.carSideUrl },
             { label: "البطاقة الرمادية", url: selected.grayCardUrl },
             { label: "رخصة السياقة", url: selected.licenseUrl },
+            { label: "شهادة التأمين", url: selected.insuranceUrl },
+            { label: "رخصة استغلال التاكسي", url: selected.taxiPermitUrl },
+            { label: "المراقبة التقنية (اختياري)", url: selected.inspectionUrl },
           ].filter(p => p.url).map((photo, i) => (
             <div key={i} style={{ marginTop: 14 }}>
               <div style={{ fontSize: 11, color: C.textMuted, marginBottom: 6, fontWeight: 600 }}>{photo.label}</div>
@@ -1424,6 +1436,7 @@ export default function AdminApp() {
         {tab === "missions" && <MissionsAdmin db={db} canEdit={admin.role === "super"} />}
         {tab === "promos" && <PromosPanel db={db} canEdit={admin.role === "super"} />}
         <AdminPush call={fnCall} />
+        {tab === "userview" && <UserProfileAdmin db={db} call={fnCall} isSuper={admin.role === "super"} />}
         {tab === "topups" && <TopupAdmin db={db} call={fnCall} isSuper={admin.role === "super"} adminUid={admin.id ? "admin_" + admin.id : ""} adminName={admin.name} admins={admins} threads={topupThreads} />}
         {tab === "wallets" && <WalletAdmin db={db} call={fnCall} isSuper={admin.role === "super"} adminName={admin.name} adminUid={admin.id ? "admin_" + admin.id : ""} />}
         {tab === "broadcast" && <BroadcastAdmin db={db} call={fnCall} isSuper={admin.role === "super"} />}
