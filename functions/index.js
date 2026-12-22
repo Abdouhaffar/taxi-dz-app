@@ -1660,6 +1660,14 @@ exports.walletEnsure = onCall({ region: "europe-west1", maxInstances: 60 }, asyn
 exports.onPassengerWallet = functions.runWith({ maxInstances: 20 }).firestore.document("passengers/{uid}").onCreate((s, c) => ensureWallet(c.params.uid).catch((e) => console.error("wallet create", e.message)));
 exports.onDriverWallet = functions.runWith({ maxInstances: 20 }).firestore.document("drivers/{uid}").onCreate((s, c) => ensureWallet(c.params.uid).catch((e) => console.error("wallet create", e.message)));
 
+// نفس الشخص = ملف واحد: عند اعتماد السائق يُوحَّد اسمه الموثَّق في ملف الراكب (ومحفظته واحدة أصلاً بمعرّف المستخدم)
+exports.onDriverApprovedSyncName = functions.runWith({ maxInstances: 10 }).firestore.document("drivers/{uid}").onUpdate(async (chg, ctx) => {
+  const a = chg.after.data(), b = chg.before.data();
+  if (a.verificationStatus !== "approved" || b.verificationStatus === "approved" || !a.name) return null;
+  try { await db.collection("passengers").doc(ctx.params.uid).set({ uid: ctx.params.uid, name: a.name, phone: a.phone || "", role: "passenger", status: "active" }, { merge: true }); } catch (e) { console.error("sync name", e.message); }
+  return null;
+});
+
 // بحث برقم المحفظة → الاسم الكامل (لتأكيد المستلم قبل الإرسال)
 exports.walletLookup = onCall({ region: "europe-west1", maxInstances: 60 }, async (req) => {
   if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
@@ -1731,6 +1739,67 @@ exports.adminWalletLookup = onCall({ region: "europe-west1", maxInstances: 20 },
   await assertWilaya(req, uid);
   const [id, w] = await Promise.all([walletIdentity(uid), db.collection("wallets").doc(uid).get()]);
   return { no, uid, name: id.name, phone: id.phone, balance: w.data()?.balance || 0 };
+});
+// ---- للأدمن: «ملف المستخدم» — أقل صلاحية ممكنة + سجل لكل اطلاع ----
+// - الأدمن الثانوي: مستخدمو ولاياته فقط (assertWilaya). المدير الرئيسي: الجميع.
+// - الهاتف مخفي افتراضياً؛ كشفه يتطلب سبباً ويُسجَّل.
+// - الموقع لا يظهر إلا في حالات مشروعة يتحقق منها الخادم: سائق متصل ومعتمد، راكب في رحلة نشطة، أو بلاغ SOS غير محلول.
+const maskPhone = (p) => { const d = String(p || ""); return d.length > 6 ? d.slice(0, 5) + "••••" + d.slice(-2) : "••••"; };
+exports.adminUserView = onCall({ region: "europe-west1", maxInstances: 10 }, async (req) => {
+  if (!isAdminReq(req)) throw new HttpsError("permission-denied", "غير مصرّح");
+  await rateLimit("auv:" + req.auth.uid, 120, 3600000, "طلبات كثيرة، حاول لاحقاً");
+  const q = String(req.data?.q || "").trim();
+  const reason = String(req.data?.reason || "").trim().slice(0, 200);
+  const wantPhone = req.data?.reveal === true, wantLoc = req.data?.location === true;
+  if (!q) throw new HttpsError("invalid-argument", "أدخل رقم الهاتف أو رقم المحفظة");
+  if ((wantPhone || wantLoc) && reason.length < 5) throw new HttpsError("invalid-argument", "اكتب سبب الاطلاع (5 أحرف على الأقل)");
+  let uid = "";
+  if (/^bq/i.test(q)) { const no = normWalletNo(q); if (no) uid = (await uidOfWalletNo(no)) || ""; }
+  else if (/^[+\d\s]{8,16}$/.test(q)) { try { uid = (await admin.auth().getUserByPhoneNumber(normalizePhone(q))).uid; } catch (e) {} }
+  else if (q.length >= 20 && q.length <= 128) uid = q;
+  if (!uid) throw new HttpsError("not-found", "لم يُعثر على المستخدم");
+  await assertWilaya(req, uid);
+  const [dS, pS, wS] = await Promise.all([db.collection("drivers").doc(uid).get(), db.collection("passengers").doc(uid).get(), db.collection("wallets").doc(uid).get()]);
+  if (!dS.exists && !pS.exists) throw new HttpsError("not-found", "لم يُعثر على المستخدم");
+  const d = dS.exists ? dS.data() : {}, p = pS.exists ? pS.data() : {};
+  const id = await walletIdentity(uid);
+  const out = {
+    uid, name: id.name, phone: wantPhone ? id.phone : maskPhone(id.phone), phoneRevealed: wantPhone,
+    wilaya: d.wilaya || "", hasDriver: dS.exists, hasPassenger: pS.exists,
+    verificationStatus: dS.exists ? (d.verificationStatus || "none") : null,
+    blocked: !!(d.blocked || p.blocked), status: d.status || p.status || "",
+    driver: dS.exists ? { car: `${d.carBrand || ""} ${d.carModel || ""} ${d.carYear || ""}`.trim(), plate: d.plateNumber || "", online: d.isOnline === true, rating: d.rating || 0, totalRides: d.totalRides || 0 } : null,
+    passenger: pS.exists ? { rating: p.rating || 0, totalRides: p.totalRides || 0 } : null,
+    wallet: wS.exists ? { no: wS.data().no, balance: wS.data().balance || 0 } : null,
+    createdAt: (d.createdAt || p.createdAt)?.toMillis?.() || null,
+    location: null, locationNote: "",
+  };
+  let locShown = "";
+  if (wantLoc) {
+    if (dS.exists && d.isOnline === true && d.verificationStatus === "approved" && d.location?.lat) {
+      out.location = { lat: d.location.lat, lng: d.location.lng, who: "driver" }; locShown = "driver_online";
+    } else {
+      const since = Date.now() - 2 * 3600000;
+      const [bk, sos] = await Promise.all([
+        db.collection("bookings").where("passengerId", "==", uid).where("status", "in", ["accepted", "arrived"]).limit(1).get(),
+        db.collection("sos_alerts").where("passengerId", "==", uid).where("resolved", "==", false).limit(3).get(),
+      ]);
+      const sosOk = sos.docs.find((x) => (x.data().createdAt?.toMillis?.() || 0) > since);
+      if (sosOk && sosOk.data().location?.lat) { out.location = { lat: sosOk.data().location.lat, lng: sosOk.data().location.lng, who: "sos" }; locShown = "sos"; }
+      else if (!bk.empty) {
+        const b = bk.docs[0].data(); const dr = b.driverId ? await db.collection("drivers").doc(b.driverId).get() : null;
+        const l = dr?.exists ? dr.data().location : null;
+        if (l?.lat) { out.location = { lat: l.lat, lng: l.lng, who: "active_trip" }; locShown = "active_trip"; }
+        out.trip = { status: b.status, from: b.originText || "", to: b.destText || "" };
+      }
+    }
+    if (!out.location) out.locationNote = "لا مسوّغ لعرض الموقع الآن: يظهر فقط للسائق المتصل، أو للراكب أثناء رحلة نشطة أو بلاغ طوارئ.";
+  }
+  await db.collection("admin_views").add({
+    adminUid: req.auth.uid, adminName: req.auth.token.email || req.auth.token.name || req.auth.uid, targetUid: uid, targetName: id.name,
+    phoneRevealed: wantPhone, locationRequested: wantLoc, locationShown: locShown, reason, at: FV.serverTimestamp(),
+  });
+  return out;
 });
 // ---- للأدمن: شحن (أو تصحيح بالخصم للمدير الرئيسي فقط) ----
 exports.adminWalletTopUp = onCall({ region: "europe-west1", maxInstances: 20 }, async (req) => {
