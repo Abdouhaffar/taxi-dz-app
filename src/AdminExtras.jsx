@@ -505,3 +505,87 @@ export function BroadcastAdmin({ db, call, isSuper }) {
     </div>
   );
 }
+
+// ===== «ملف المستخدم»: اطلاع منضبط (أقل صلاحية + سجل لكل اطلاع) =====
+const VSTAT = { none: "لم يُرسل التوثيق", pending: "قيد المراجعة", approved: "موثَّق ✅", rejected: "مرفوض" };
+export function UserProfileAdmin({ call, isSuper, db }) {
+  const [q, setQ] = useState("");
+  const [reason, setReason] = useState("");
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [log, setLog] = useState([]);
+  useEffect(() => {
+    if (!isSuper || !db) return;
+    return onSnapshot(query(collection(db, "admin_views"), orderBy("at", "desc"), limit(30)), (s) => setLog(s.docs.map((d) => ({ id: d.id, ...d.data() }))), () => {});
+  }, [isSuper, db]);
+  const run = async (extra = {}) => {
+    setBusy(true); setErr("");
+    try {
+      const r = await call("adminUserView")({ q: q.trim(), reason: reason.trim(), ...extra });
+      setData(r.data || r);
+    } catch (e) { setData(null); setErr(e.message || "تعذّر الجلب"); }
+    setBusy(false);
+  };
+  const needReason = () => { if (reason.trim().length < 5) { setErr("اكتب سبب الاطلاع أولاً (5 أحرف على الأقل) — يُسجَّل باسمك"); return true; } return false; };
+  const row = (k, v) => v !== "" && v != null && (
+    <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${T.border}`, fontSize: 13 }}>
+      <span style={{ color: T.muted }}>{k}</span><span style={{ color: T.text, fontWeight: 700, direction: "ltr" }}>{v}</span>
+    </div>
+  );
+  return (
+    <div style={{ fontFamily: FONT, direction: "rtl" }}>
+      <div style={card}>
+        <div style={{ fontWeight: 900, fontSize: 16, color: T.text, marginBottom: 6 }}>👤 ملف المستخدم</div>
+        <div style={{ fontSize: 12, color: T.muted, lineHeight: 1.8, marginBottom: 10 }}>
+          ابحث برقم الهاتف أو رقم المحفظة. الهاتف مخفي افتراضياً، والموقع لا يظهر إلا للسائق المتصل أو أثناء رحلة نشطة أو بلاغ طوارئ. كل اطلاع يُسجَّل باسمك. {!isSuper && "تقتصر نتائجك على الولايات المسؤول عنها."}
+        </div>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="0555123456 أو BQXX-XXXX-XXXX" style={{ ...inp, direction: "ltr", textAlign: "left" }} />
+        <label style={lab}>سبب الاطلاع (مطلوب لكشف الهاتف أو الموقع)</label>
+        <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="مثال: شكوى رقم 123 / طلب دعم" style={inp} />
+        <button disabled={busy || !q.trim()} onClick={() => run()} style={{ ...btn(T.brand, busy || !q.trim()), marginTop: 12, width: "100%" }}>{busy ? "..." : "🔎 بحث"}</button>
+        {err && <div style={{ color: T.bad, fontSize: 12, marginTop: 10 }}>{err}</div>}
+      </div>
+      {data && (
+        <div style={card}>
+          <div style={{ fontWeight: 900, fontSize: 16, color: T.text, marginBottom: 8 }}>{data.name}</div>
+          {row("الهاتف", data.phone)}
+          {row("الولاية", data.wilaya)}
+          {row("حساب راكب", data.hasPassenger ? "✅" : "—")}
+          {row("حساب سائق", data.hasDriver ? VSTAT[data.verificationStatus] || "" : "—")}
+          {row("الحالة", data.blocked ? "🚫 محظور" : "نشط")}
+          {data.driver && row("السيارة", `${data.driver.car} ${data.driver.plate}`)}
+          {data.driver && row("تقييم السائق", `${(data.driver.rating || 0).toFixed?.(1) ?? data.driver.rating} · ${data.driver.totalRides} رحلة`)}
+          {data.passenger && row("رحلات كراكب", data.passenger.totalRides)}
+          {data.wallet && row("المحفظة", data.wallet.no)}
+          {data.wallet && row("الرصيد", `${Math.round(data.wallet.balance).toLocaleString("en-US")} دج`)}
+          {data.trip && row("الرحلة الحالية", `${data.trip.from} ← ${data.trip.to}`)}
+          <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
+            {!data.phoneRevealed && <button onClick={() => { if (!needReason()) run({ reveal: true }); }} style={{ ...btn(T.warn, busy), flex: 1 }}>📞 كشف الهاتف</button>}
+            <button onClick={() => { if (!needReason()) run({ location: true, reveal: data.phoneRevealed }); }} style={{ ...btn(T.info, busy), flex: 1 }}>📍 الموقع (للحالات المسموحة)</button>
+          </div>
+          {data.location && (
+            <a href={`https://www.google.com/maps?q=${data.location.lat},${data.location.lng}`} target="_blank" rel="noreferrer" style={{ display: "block", marginTop: 12, color: T.info, fontWeight: 800, fontSize: 13 }}>
+              🗺️ فتح الموقع على الخريطة ({data.location.who === "driver" ? "سائق متصل" : data.location.who === "sos" ? "بلاغ طوارئ" : "رحلة نشطة"})
+            </a>
+          )}
+          {data.locationNote && <div style={{ color: T.warn, fontSize: 12, marginTop: 10, lineHeight: 1.7 }}>{data.locationNote}</div>}
+        </div>
+      )}
+      {isSuper && (
+        <div style={card}>
+          <div style={{ fontWeight: 800, color: T.text, marginBottom: 8 }}>🧾 سجل الاطلاع (آخر 30)</div>
+          {log.length === 0 && <div style={{ color: T.dim, fontSize: 12 }}>لا توجد عمليات بعد</div>}
+          {log.map((l) => (
+            <div key={l.id} style={{ padding: "8px 0", borderBottom: `1px solid ${T.border}`, fontSize: 12, color: T.muted, lineHeight: 1.7 }}>
+              <b style={{ color: T.text }}>{l.adminName}</b> ← {l.targetName}
+              {l.phoneRevealed ? " · 📞 هاتف" : ""}{l.locationShown ? ` · 📍 ${l.locationShown}` : l.locationRequested ? " · 📍 مرفوض" : ""}
+              {l.reason ? ` — ${l.reason}` : ""}
+              <div style={{ color: T.dim }}>{toD(l.at)?.toLocaleString("ar-DZ") || ""}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
