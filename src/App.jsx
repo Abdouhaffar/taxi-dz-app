@@ -2172,7 +2172,15 @@ export default function App() {
   const[screen,setScreen]=useState("welcome");
   const[role,setRole]=useState(null);
   const[user,setUser]=useState(null);
-  const[lang,setLang]=useState(localStorage.getItem("taxidz_lang")||"ar");
+  // اللغة: ما اختاره المستخدم (محفوظ) وإلا لغة الهاتف (عربي/فرنسي/إنجليزي) وإلا العربية
+  const[lang,setLang]=useState(()=>{
+    try{
+      const saved=localStorage.getItem("taxidz_lang"); if(saved==="ar"||saved==="fr"||saved==="en") return saved;
+      const list=(navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language||"ar"]);
+      for(const l of list){ const c=String(l||"").slice(0,2).toLowerCase(); if(c==="ar"||c==="fr"||c==="en") return c; }
+    }catch(e){}
+    return "ar";
+  });
 
   const theme=useThemeMode();
   const changeLang=l=>{setLang(l);localStorage.setItem("taxidz_lang",l);};
@@ -2288,7 +2296,7 @@ export default function App() {
       {screen==="auth"&&<AuthForm role={role} onSuccess={handleAuthSuccess} onBack={()=>{setRole(null);setScreen("welcome");}} lang={lang} setLang={changeLang} resetGuardRef={resetGuardRef} />}
       {screen==="app"&&role&&user?.uid&&<AnnouncementGate uid={user.uid} role={role} C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} />}
       {screen==="app"&&role==="passenger"&&<PassengerApp onLogout={handleLogout} user={user} lang={lang} setLang={changeLang} onSwitchRole={handleSwitchRole} />}
-      {screen==="app"&&role==="driver"&&<Suspense fallback={<div style={{ minHeight:"100vh",background:C.bg }} />}><DriverDashboard user={user} onLogout={handleLogout} onSwitchRole={handleSwitchRole} /></Suspense>}
+      {screen==="app"&&role==="driver"&&<Suspense fallback={<div style={{ minHeight:"100vh",background:C.bg }} />}><DriverDashboard user={user} onLogout={handleLogout} onSwitchRole={handleSwitchRole} lang={lang} setLang={changeLang} /></Suspense>}
     </div>
   );
 }
