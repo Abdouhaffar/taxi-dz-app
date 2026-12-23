@@ -5,6 +5,7 @@ import { useState, useEffect, useMemo } from "react";
 import { collection, query, where, onSnapshot, addDoc, doc, updateDoc, serverTimestamp, limit } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { db } from "./firebase";
+import { dl, dir, dv } from "./DriverI18n";
 import { sharedPrice, wilayaByCode, wilayaLabel, wilayaOf, roadKm, WILAYA_LIST, isEnabled, codeOfLabel } from "./Wilayas";
 
 const fns = getFunctions(undefined, "europe-west1");
@@ -209,6 +210,9 @@ export function SharedTripScreen({ bookingId, onBack, lang = "ar" }) {
 }
 
 // ================= السائق: مركز الرحلات التشاركية =================
+const D = (ar, fr, en) => (dl() === "fr" ? fr : dl() === "en" ? en : ar);
+const wn = (o) => { const v = dv(o.c + " - " + o.n); return v === o.c + " - " + o.n ? o.n : v; };
+
 export function DriverSharedHub({ user, driverData, regions, estimate, onBack }) {
   const T = mkT();
   const [tab, setTab] = useState("requests");
@@ -228,21 +232,21 @@ export function DriverSharedHub({ user, driverData, regions, estimate, onBack })
   const run = async (key, fn) => { setBusy(key); setMsg(""); try { await fn(); } catch (e) { setMsg("⚠️ " + errMsg(e)); } setBusy(""); };
   const accept = (r) => {
     const match = trips.find((t) => t.status === "open" && t.fromCode === r._o.c && t.toCode === r._d.c && t.seatsTaken < t.maxSeats);
-    if (match) return run(r.id, async () => { await call("acceptSharedRequest", { bookingId: r.id }); setMsg("✅ أُضيف الراكب إلى رحلتك"); });
+    if (match) return run(r.id, async () => { await call("acceptSharedRequest", { bookingId: r.id }); setMsg(D("✅ أُضيف الراكب إلى رحلتك", "✅ Passager ajouté à votre trajet", "✅ Rider added to your trip")); });
     setSeats(3); setSeatFor(r);
   };
-  const confirmSeats = () => { const r = seatFor; setSeatFor(null); run(r.id, async () => { await call("acceptSharedRequest", { bookingId: r.id, seats }); setMsg("✅ تم إنشاء الرحلة التشاركية"); setTab("trips"); }); };
+  const confirmSeats = () => { const r = seatFor; setSeatFor(null); run(r.id, async () => { await call("acceptSharedRequest", { bookingId: r.id, seats }); setMsg(D("✅ تم إنشاء الرحلة التشاركية", "✅ Trajet partagé créé", "✅ Shared trip created")); setTab("trips"); }); };
 
   const card = { background: T.card, borderRadius: 20, padding: 16, marginBottom: 12, boxShadow: "0 4px 18px rgba(0,0,0,.25)" };
   const btn = (bg) => ({ background: bg, color: "#fff", border: "none", borderRadius: 12, padding: "12px 16px", fontFamily: FONT, fontWeight: 800, cursor: "pointer", fontSize: 14 });
   return (
-    <div style={{ minHeight: "100vh", background: T.bg, color: T.text, fontFamily: FONT, direction: "rtl", paddingBottom: 40 }}>
+    <div style={{ minHeight: "100vh", background: T.bg, color: T.text, fontFamily: FONT, direction: dir(), paddingBottom: 40 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "calc(env(safe-area-inset-top,0px) + 48px) 18px 12px" }}>
-        <button onClick={onBack} style={{ width: 40, height: 40, borderRadius: "50%", border: "none", background: T.card, color: T.text, cursor: "pointer", fontSize: 18 }}>→</button>
-        <div style={{ fontWeight: 900, fontSize: 19 }}>🚐 الرحلات التشاركية</div>
+        <button onClick={onBack} style={{ width: 40, height: 40, borderRadius: "50%", border: "none", background: T.card, color: T.text, cursor: "pointer", fontSize: 18 }}>{dl() === "ar" ? "→" : "←"}</button>
+        <div style={{ fontWeight: 900, fontSize: 19 }}>🚐 {D("الرحلات التشاركية", "Trajets partagés", "Shared trips")}</div>
       </div>
       <div style={{ display: "flex", gap: 8, padding: "0 18px 14px" }}>
-        {[["requests", `الطلبات (${visible.length})`], ["trips", `رحلاتي (${trips.length})`], ["publish", "نشر رحلة"]].map(([k, l]) => (
+        {[["requests", `${D("الطلبات", "Demandes", "Requests")} (${visible.length})`], ["trips", `${D("رحلاتي", "Mes trajets", "My trips")} (${trips.length})`], ["publish", D("نشر رحلة", "Publier", "Publish")]].map(([k, l]) => (
           <button key={k} onClick={() => { setTab(k); setMsg(""); }} style={{ flex: 1, padding: "10px 4px", borderRadius: 12, border: "none", fontFamily: FONT, fontWeight: 800, fontSize: 13, cursor: "pointer", background: tab === k ? T.brand : T.card, color: "#fff" }}>{l}</button>
         ))}
       </div>
@@ -251,15 +255,15 @@ export function DriverSharedHub({ user, driverData, regions, estimate, onBack })
 
         {tab === "requests" && (
           <>
-            {!visible.length && <div style={{ textAlign: "center", color: T.muted, padding: 30 }}>لا توجد طلبات تشاركية الآن</div>}
+            {!visible.length && <div style={{ textAlign: "center", color: T.muted, padding: 30 }}>{D("لا توجد طلبات تشاركية الآن", "Aucune demande partagée pour le moment", "No shared requests right now")}</div>}
             {visible.map((r) => (
               <div key={r.id} style={card}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <div style={{ fontWeight: 900 }}>{r._o.n} ← {r._d.n}</div>
+                  <div style={{ fontWeight: 900 }}>{wn(r._o)} ← {wn(r._d)}</div>
                   <div style={{ color: T.ok, fontWeight: 900 }}>{r.soloPrice || r.price} DA</div>
                 </div>
                 <div style={{ fontSize: 12, color: T.muted, margin: "6px 0 10px", lineHeight: 1.8 }}>🟢 {r.originText}<br />🏁 {r.destText}{r.scheduledAt && <><br />🕒 {fmtDT(r.scheduledAt)}</>}<br />👤 {r.passengerName}</div>
-                <button disabled={busy === r.id} onClick={() => accept(r)} style={{ ...btn(T.brand), width: "100%" }}>{trips.some((t) => t.status === "open" && t.fromCode === r._o.c && t.toCode === r._d.c && t.seatsTaken < t.maxSeats) ? "➕ أضفه إلى رحلتي" : "✅ اقبل وأنشئ رحلة تشاركية"}</button>
+                <button disabled={busy === r.id} onClick={() => accept(r)} style={{ ...btn(T.brand), width: "100%" }}>{trips.some((t) => t.status === "open" && t.fromCode === r._o.c && t.toCode === r._d.c && t.seatsTaken < t.maxSeats) ? D("➕ أضفه إلى رحلتي", "➕ Ajouter à mon trajet", "➕ Add to my trip") : D("✅ اقبل وأنشئ رحلة تشاركية", "✅ Accepter et créer un trajet partagé", "✅ Accept & create a shared trip")}</button>
               </div>
             ))}
           </>
@@ -267,27 +271,27 @@ export function DriverSharedHub({ user, driverData, regions, estimate, onBack })
 
         {tab === "trips" && (
           <>
-            {!trips.length && <div style={{ textAlign: "center", color: T.muted, padding: 30 }}>ليست لديك رحلات تشاركية مفتوحة</div>}
+            {!trips.length && <div style={{ textAlign: "center", color: T.muted, padding: 30 }}>{D("ليست لديك رحلات تشاركية مفتوحة", "Aucun trajet partagé ouvert", "You have no open shared trips")}</div>}
             {trips.map((t) => <DriverTripCard key={t.id} t={t} T={T} card={card} btn={btn} busy={busy} run={run} />)}
           </>
         )}
 
-        {tab === "publish" && <PublishTrip T={T} card={card} btn={btn} regions={regions} myCode={myCode} estimate={estimate} run={run} busy={busy} onDone={() => { setTab("trips"); setMsg("✅ نُشرت رحلتك ويراها الركاب"); }} />}
+        {tab === "publish" && <PublishTrip T={T} card={card} btn={btn} regions={regions} myCode={myCode} estimate={estimate} run={run} busy={busy} onDone={() => { setTab("trips"); setMsg(D("✅ نُشرت رحلتك ويراها الركاب", "✅ Trajet publié, visible par les passagers", "✅ Trip published — riders can see it")); }} />}
       </div>
 
       {seatFor && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.75)", zIndex: 3000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
           <div style={{ background: T.card, borderRadius: 24, padding: 24, width: "100%", maxWidth: 360, textAlign: "center" }}>
             <div style={{ fontSize: 40 }}>💺</div>
-            <div style={{ fontWeight: 900, fontSize: 18, margin: "6px 0" }}>كم راكباً تقبل في هذه الرحلة؟</div>
-            <div style={{ fontSize: 12, color: T.muted, marginBottom: 14, lineHeight: 1.7 }}>الحد الأقصى للمقاعد. سيرى الركاب الآخرون على نفس المسار رحلتك وينضمون إليها.</div>
+            <div style={{ fontWeight: 900, fontSize: 18, margin: "6px 0" }}>{D("كم راكباً تقبل في هذه الرحلة؟", "Combien de passagers acceptez-vous ?", "How many riders will you take?")}</div>
+            <div style={{ fontSize: 12, color: T.muted, marginBottom: 14, lineHeight: 1.7 }}>{D("الحد الأقصى للمقاعد. سيرى الركاب الآخرون على نفس المسار رحلتك وينضمون إليها.", "Nombre maximum de places. Les autres passagers du même itinéraire verront votre trajet et pourront le rejoindre.", "Maximum seats. Other riders on the same route will see your trip and can join it.")}</div>
             <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
               {Array.from({ length: (regions.maxSeatsLimit || 6) - 1 }, (_, i) => i + 2).map((n) => <button key={n} onClick={() => setSeats(n)} style={{ width: 52, height: 52, borderRadius: 14, border: `2px solid ${seats === n ? T.brand : T.border}`, background: seats === n ? T.brand : "transparent", color: "#fff", fontWeight: 900, fontSize: 20, cursor: "pointer", fontFamily: FONT }}>{n}</button>)}
             </div>
-            <div style={{ fontSize: 12, color: T.muted, margin: "14px 0" }}>مثال على {seatFor.soloPrice || seatFor.price} DA: راكبان = {sharedPrice(seatFor.soloPrice || seatFor.price, 2, regions.uplift)} لكل فرد · ثلاثة = {sharedPrice(seatFor.soloPrice || seatFor.price, 3, regions.uplift)}</div>
+            <div style={{ fontSize: 12, color: T.muted, margin: "14px 0" }}>{D("مثال على", "Exemple sur", "Example on")} {seatFor.soloPrice || seatFor.price} DA: {D("راكبان", "2 passagers", "2 riders")} = {sharedPrice(seatFor.soloPrice || seatFor.price, 2, regions.uplift)} {D("لكل فرد", "chacun", "each")} · {D("ثلاثة", "3", "3")} = {sharedPrice(seatFor.soloPrice || seatFor.price, 3, regions.uplift)}</div>
             <div style={{ display: "flex", gap: 10 }}>
-              <button onClick={() => setSeatFor(null)} style={{ ...btn(T.soft), flex: 1 }}>رجوع</button>
-              <button onClick={confirmSeats} style={{ ...btn(T.brand), flex: 2 }}>تأكيد</button>
+              <button onClick={() => setSeatFor(null)} style={{ ...btn(T.soft), flex: 1 }}>{D("رجوع", "Retour", "Back")}</button>
+              <button onClick={confirmSeats} style={{ ...btn(T.brand), flex: 2 }}>{D("تأكيد", "Confirmer", "Confirm")}</button>
             </div>
           </div>
         </div>
@@ -302,15 +306,15 @@ function DriverTripCard({ t, T, card, btn, busy, run }) {
   const n = t.status === "started" ? t.finalPassengers : t.seatsTaken;
   const price = t.status === "started" ? t.finalPrice : sharedPrice(t.baseTotal, Math.max(1, n), t.uplift ?? 20);
   const start = () => {
-    if (!window.confirm(`الانطلاق بـ ${n} راكب؟\nسعر كل راكب ${price} DA (المجموع ${price * n} DA نقداً). لن يستطيع آخرون الانضمام بعد ذلك.`)) return;
+    if (!window.confirm(D(`الانطلاق بـ ${n} راكب؟\nسعر كل راكب ${price} DA (المجموع ${price * n} DA نقداً). لن يستطيع آخرون الانضمام بعد ذلك.`, `Partir avec ${n} passager(s) ?\nPrix par passager ${price} DA (total ${price * n} DA en espèces). Plus personne ne pourra rejoindre.`, `Depart with ${n} rider(s)?\nPrice per rider ${price} DA (total ${price * n} DA cash). No one else can join afterwards.`))) return;
     run("s" + t.id, () => call("startSharedTrip", { tripId: t.id }));
   };
   return (
     <div style={card}>
-      <div style={{ display: "flex", justifyContent: "space-between" }}><div style={{ fontWeight: 900 }}>{t.fromName} ← {t.toName}</div><div style={{ fontSize: 12, color: t.status === "started" ? T.ok : T.muted, fontWeight: 800 }}>{t.status === "started" ? "🚗 في الطريق" : "⏳ مفتوحة"}</div></div>
+      <div style={{ display: "flex", justifyContent: "space-between" }}><div style={{ fontWeight: 900 }}>{dv(t.fromName)} ← {dv(t.toName)}</div><div style={{ fontSize: 12, color: t.status === "started" ? T.ok : T.muted, fontWeight: 800 }}>{t.status === "started" ? D("🚗 في الطريق", "🚗 En route", "🚗 On the way") : D("⏳ مفتوحة", "⏳ Ouvert", "⏳ Open")}</div></div>
       <div style={{ fontSize: 12, color: T.muted, margin: "4px 0 10px" }}>🕒 {fmtDT(t.departureAt)} · 💺 {n}/{t.maxSeats}</div>
       <div style={{ background: T.soft, borderRadius: 14, padding: "10px 14px", marginBottom: 10 }}>
-        <div style={{ fontSize: 11, color: T.muted }}>{t.status === "started" ? "سعر كل راكب" : "سعر كل راكب الآن"} · مجموع الرحلة</div>
+        <div style={{ fontSize: 11, color: T.muted }}>{t.status === "started" ? D("سعر كل راكب", "Prix par passager", "Price per rider") : D("سعر كل راكب الآن", "Prix par passager actuel", "Current price per rider")} · {D("مجموع الرحلة", "total du trajet", "trip total")}</div>
         <div style={{ fontWeight: 900, fontSize: 18 }}>{price} DA <span style={{ color: T.ok }}>· {price * Math.max(1, n)} DA</span></div>
       </div>
       {ps.map((b) => (
@@ -322,10 +326,10 @@ function DriverTripCard({ t, T, card, btn, busy, run }) {
       ))}
       <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
         {t.status === "open" && <>
-          <button disabled={!n || busy === "s" + t.id} onClick={start} style={{ ...btn(n ? T.brand : C.textMuted), flex: 2 }}>🚗 انطلق ({n})</button>
-          <button disabled={busy === "c" + t.id} onClick={() => window.confirm("إلغاء الرحلة؟ سيعود الركاب لقائمة الطلبات.") && run("c" + t.id, () => call("cancelSharedTrip", { tripId: t.id }))} style={{ ...btn(T.soft), flex: 1 }}>إلغاء</button>
+          <button disabled={!n || busy === "s" + t.id} onClick={start} style={{ ...btn(n ? T.brand : C.textMuted), flex: 2 }}>{D("🚗 انطلق", "🚗 Partir", "🚗 Depart")} ({n})</button>
+          <button disabled={busy === "c" + t.id} onClick={() => window.confirm(D("إلغاء الرحلة؟ سيعود الركاب لقائمة الطلبات.", "Annuler le trajet ? Les passagers retourneront dans la liste des demandes.", "Cancel the trip? Riders will go back to the requests list.")) && run("c" + t.id, () => call("cancelSharedTrip", { tripId: t.id }))} style={{ ...btn(T.soft), flex: 1 }}>{D("إلغاء", "Annuler", "Cancel")}</button>
         </>}
-        {t.status === "started" && <button disabled={busy === "e" + t.id} onClick={() => window.confirm("تأكيد وصول جميع الركاب وتحصيل المبالغ؟") && run("e" + t.id, () => call("completeSharedTrip", { tripId: t.id }))} style={{ ...btn(T.ok), flex: 1, color: "#000" }}>✅ أنهيت الرحلة</button>}
+        {t.status === "started" && <button disabled={busy === "e" + t.id} onClick={() => window.confirm(D("تأكيد وصول جميع الركاب وتحصيل المبالغ؟", "Confirmer l'arrivée de tous les passagers et l'encaissement ?", "Confirm all riders arrived and payment collected?")) && run("e" + t.id, () => call("completeSharedTrip", { tripId: t.id }))} style={{ ...btn(T.ok), flex: 1, color: "#000" }}>{D("✅ أنهيت الرحلة", "✅ Trajet terminé", "✅ Trip finished")}</button>}
       </div>
     </div>
   );
@@ -343,19 +347,19 @@ function PublishTrip({ T, card, btn, regions, myCode, estimate, run, busy, onDon
   const ok = from && to && from !== to && dt && new Date(dt).getTime() > Date.now() - 300000;
   return (
     <div style={card}>
-      <div style={{ fontSize: 12, color: T.muted, marginBottom: 4 }}>من</div>
-      <select value={from} onChange={(e) => setFrom(e.target.value)} style={sel}>{list.map((w) => <option key={w.c} value={w.c}>{w.c} - {w.n}</option>)}</select>
-      <div style={{ fontSize: 12, color: T.muted, marginBottom: 4 }}>إلى</div>
-      <select value={to} onChange={(e) => setTo(e.target.value)} style={sel}><option value="">اختر الوجهة</option>{list.filter((w) => w.c !== from).map((w) => <option key={w.c} value={w.c}>{w.c} - {w.n}</option>)}</select>
-      <div style={{ fontSize: 12, color: T.muted, marginBottom: 4 }}>موعد الانطلاق</div>
+      <div style={{ fontSize: 12, color: T.muted, marginBottom: 4 }}>{D("من", "De", "From")}</div>
+      <select value={from} onChange={(e) => setFrom(e.target.value)} style={sel}>{list.map((w) => <option key={w.c} value={w.c}>{dv(w.c + " - " + w.n)}</option>)}</select>
+      <div style={{ fontSize: 12, color: T.muted, marginBottom: 4 }}>{D("إلى", "À", "To")}</div>
+      <select value={to} onChange={(e) => setTo(e.target.value)} style={sel}><option value="">{D("اختر الوجهة", "Choisir la destination", "Choose destination")}</option>{list.filter((w) => w.c !== from).map((w) => <option key={w.c} value={w.c}>{dv(w.c + " - " + w.n)}</option>)}</select>
+      <div style={{ fontSize: 12, color: T.muted, marginBottom: 4 }}>{D("موعد الانطلاق", "Heure de départ", "Departure time")}</div>
       <input type="datetime-local" value={dt} onChange={(e) => setDt(e.target.value)} style={sel} />
-      <div style={{ fontSize: 12, color: T.muted, marginBottom: 6 }}>أقصى عدد للركاب</div>
+      <div style={{ fontSize: 12, color: T.muted, marginBottom: 6 }}>{D("أقصى عدد للركاب", "Nombre max de passagers", "Max riders")}</div>
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>{Array.from({ length: (regions.maxSeatsLimit || 6) - 1 }, (_, i) => i + 2).map((n) => <button key={n} onClick={() => setSeats(n)} style={{ width: 48, height: 48, borderRadius: 12, border: `2px solid ${seats === n ? T.brand : T.border}`, background: seats === n ? T.brand : "transparent", color: "#fff", fontWeight: 900, fontSize: 18, cursor: "pointer", fontFamily: FONT }}>{n}</button>)}</div>
       {base > 0 && <div style={{ background: T.soft, borderRadius: 14, padding: 12, fontSize: 13, lineHeight: 1.9, marginBottom: 12 }}>
-        المسافة التقريبية {km} كم · سعر الرحلة {base} DA<br />
-        راكبان: <b>{sharedPrice(base, 2, regions.uplift)}</b> لكل فرد (مجموعك {sharedPrice(base, 2, regions.uplift) * 2}) · {seats} ركاب: <b>{sharedPrice(base, seats, regions.uplift)}</b> لكل فرد (مجموعك {sharedPrice(base, seats, regions.uplift) * seats})
+        {D("المسافة التقريبية", "Distance approx.", "Approx. distance")} {km} km · {D("سعر الرحلة", "prix du trajet", "trip price")} {base} DA<br />
+        {D("راكبان", "2 passagers", "2 riders")}: <b>{sharedPrice(base, 2, regions.uplift)}</b> {D("لكل فرد (مجموعك", "chacun (votre total", "each (your total")} {sharedPrice(base, 2, regions.uplift) * 2}) · {seats} {D("ركاب", "passagers", "riders")}: <b>{sharedPrice(base, seats, regions.uplift)}</b> {D("لكل فرد (مجموعك", "chacun (votre total", "each (your total")} {sharedPrice(base, seats, regions.uplift) * seats})
       </div>}
-      <button disabled={!ok || busy === "pub"} onClick={() => run("pub", async () => { await call("publishSharedTrip", { fromCode: from, toCode: to, seats, departureAtMs: new Date(dt).getTime() }); onDone(); })} style={{ ...btn(ok ? T.brand : C.textMuted), width: "100%" }}>نشر الرحلة</button>
+      <button disabled={!ok || busy === "pub"} onClick={() => run("pub", async () => { await call("publishSharedTrip", { fromCode: from, toCode: to, seats, departureAtMs: new Date(dt).getTime() }); onDone(); })} style={{ ...btn(ok ? T.brand : C.textMuted), width: "100%" }}>{D("نشر الرحلة", "Publier le trajet", "Publish trip")}</button>
     </div>
   );
 }
