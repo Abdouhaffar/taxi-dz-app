@@ -15,6 +15,7 @@ const LegalLinks = (p) => (LegalMod.LegalLinks ? <LegalMod.LegalLinks {...p} /> 
 import { useRegions, isEnabled, codeOfLabel } from "./Wilayas";
 import { DriverSharedHub } from "./SharedTrips";
 import { MoneyWallet } from "./Wallet";
+import { DriverOfferBox, FounderBadge } from "./Offers";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
 import { EarningsPro, MissionsScreen, DemandMap } from "./DriverFinance";
@@ -995,6 +996,7 @@ function DriverWalletScreen({ uid, driverData, onBack, onOpenEarnings }) {
         <div style={{ fontWeight:800,fontSize:18,color:C.text }}>💰 المحفظة والإحالة</div>
       </div>
 
+      {driverData?.founder&&<div style={{ marginBottom:10 }}><FounderBadge no={driverData.founderNo} /></div>}
       <MoneyWallet uid={uid} C={C} lang="ar" />
 
       <div style={{ margin:"0 20px 14px",background:`linear-gradient(135deg,${C.greenLight},${C.card})`,border:`1px solid ${C.border}`,borderRadius:24,padding:24,position:"relative",overflow:"hidden" }}>
@@ -1272,6 +1274,26 @@ export default function DriverDashboard({ user, onLogout, onSwitchRole }) {
   useEffect(()=>{ if(block.blocked&&user?.uid) setDoc(doc(db,"drivers",user.uid),{isOnline:false},{merge:true}).catch(()=>{}); },[block.blocked]);
   const verifyCode=async(code)=>{ const f=httpsCallable(cloudFunctions,"verifyRideCode"); await f({bookingId:acceptedBooking.id,code}); setShowCodeGate(false); setDriverScreen("ride"); };
   const startRide=async(skipped)=>{ const sk=skipped===true; setShowCodeGate(false); if(acceptedBooking?.id){ try{ await updateDoc(doc(db,"bookings",acceptedBooking.id),{status:"arrived",arrivedAt:serverTimestamp(),codeVerified:!sk,...(sk?{codeSkipped:true}:{})}); }catch(e){} } setDriverScreen("ride"); };
+  // عروض السعر المضاد: أرقام الحجوزات التي عرضتُ عليها سعراً (وانتهاء كل عرض)
+  const [myOffers,setMyOffers]=useState({});
+  const offerIdsKey=Object.keys(myOffers).join(",");
+  useEffect(()=>{
+    const ids=offerIdsKey?offerIdsKey.split(","):[]; if(!ids.length||!user?.uid||acceptedRef.current) return;
+    const unsubs=ids.map(id=>onSnapshot(doc(db,"bookings",id),async snap=>{
+      if(!snap.exists()){ setMyOffers(p=>{const n={...p};delete n[id];return n;}); return; }
+      const d=snap.data();
+      if(d.driverId===user.uid&&d.status==="accepted"&&!acceptedRef.current){
+        // الراكب قبل عرضي: أُكمل بيانات السائق (الهاتف واللوحة...) وأبدأ الرحلة كما في القبول المباشر
+        acceptedRef.current=true;
+        try{ await updateDoc(doc(db,"bookings",id),{driverInfo:{name:data?.name||"السائق",phone:data?.phone||"",carBrand:data?.carBrand||"",carModel:data?.carModel||"",carColor:data?.carColor||"",plateNumber:data?.plateNumber||"",rating:data?.rating||null,selfieUrl:data?.selfieUrl||null,carFrontUrl:data?.carFrontUrl||null,founder:data?.founder===true,uid:user.uid}}); }catch(e){}
+        setAcceptedBooking({id,...d});setDriverScreen("pickup");setBookings([]);setMyOffers({});startTracking(id);
+        try{ await updateDoc(doc(db,"drivers",user.uid),{totalRides:increment(1)}); }catch(e){}
+      } else if(d.status!=="pending"||(d.driverId&&d.driverId!==user.uid)){
+        setMyOffers(p=>{const n={...p};delete n[id];return n;});
+      }
+    }));
+    return()=>unsubs.forEach(u=>u());
+  },[offerIdsKey,user?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
   const acceptBooking=async(booking)=>{
     try {
       await updateDoc(doc(db,"bookings",booking.id),{status:"accepted",driverId:user.uid,driverInfo:{name:data?.name||"السائق",phone:data?.phone||"",carBrand:data?.carBrand||"",carModel:data?.carModel||"",carColor:data?.carColor||"",plateNumber:data?.plateNumber||"",rating:data?.rating||null,selfieUrl:data?.selfieUrl||null,carFrontUrl:data?.carFrontUrl||null,uid:user.uid},acceptedAt:serverTimestamp()});
@@ -1563,11 +1585,7 @@ export default function DriverDashboard({ user, onLogout, onSwitchRole }) {
                     const col=dk<=2?C.green:dk>6?C.red:C.orange;
                     return <div style={{ background:col+"1f",border:`1px solid ${col}66`,borderRadius:12,padding:"10px 14px",marginBottom:10,fontSize:14,fontWeight:900,color:col,textAlign:"center" }}>🧍 الراكب يبعد عنك مسافة {txt}<span style={{ fontSize:11,fontWeight:700,opacity:.85 }}> · ~{Math.max(1,Math.round(dk*3))} د بالسيارة</span></div>;
                   })()}
-                  {r.passengerPhone&&<a href={`tel:${r.passengerPhone}`} style={{ display:"flex",alignItems:"center",gap:10,background:C.greenLight,border:`1px solid ${C.green}44`,borderRadius:12,padding:"10px 14px",marginBottom:10,textDecoration:"none" }}>
-                    <span style={{ fontSize:20 }}>📞</span>
-                    <div style={{ flex:1 }}><div style={{ fontSize:11,color:C.textMuted }}>رقم الراكب</div><div style={{ fontSize:15,fontWeight:900,color:C.green,direction:"ltr" }}>{r.passengerPhone}</div></div>
-                    <div style={{ background:C.green,borderRadius:8,padding:"5px 10px",fontSize:12,color:"#fff",fontWeight:700 }}>☎️</div>
-                  </a>}
+                  <DriverOfferBox booking={r} uid={user.uid} data={data} C={C} mine={myOffers[r.id]} onSent={(id,exp)=>setMyOffers(p=>({...p,[id]:exp}))} />
                   <div style={{ display:"flex",gap:8 }}>
                     <button onClick={()=>rejectBooking(r.id)} style={{ flex:1,background:C.redLight,border:"none",borderRadius:14,padding:"14px",color:C.red,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>❌</button>
                     <button onClick={()=>acceptBooking(r)} style={{ flex:3,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:900,cursor:"pointer",fontSize:15,boxShadow:`0 8px 18px ${C.green}55` }}>✅ قبول {r.price} دج</button>
