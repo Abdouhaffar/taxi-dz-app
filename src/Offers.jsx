@@ -148,14 +148,15 @@ const NAV_ICO = [
   <g key="t"><path d="M7 3h10a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1z" /><path d="M9.5 8h5M9.5 12h5" /></g>,
   <g key="w"><rect x="3" y="6" width="18" height="13" rx="3" /><path d="M3 10h18" /><circle cx="16.5" cy="14.5" r="1.1" /></g>,
   <g key="a"><circle cx="12" cy="8" r="4" /><path d="M4 21c1-4 4-6 8-6s7 2 8 6" /></g>,
+  <g key="c"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></g>,
 ];
-export function BottomNav({ C, lang = "ar", active = 0, onTab }) {
-  const t = tr(lang);
+export function BottomNav({ C, lang = "ar", active = 0, onTab, labels, icons }) {
+  const t = tr(lang); const labs = labels || t.nav; const ics = icons || [0, 1, 2, 3];
   return (
     <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 40, background: C.card, borderTop: `1px solid ${C.border}`, display: "flex", padding: "6px 6px calc(env(safe-area-inset-bottom,0px) + 6px)", boxShadow: "0 -6px 24px rgba(0,0,0,0.10)" }}>
-      {t.nav.map((label, i) => (
+      {labs.map((label, i) => (
         <button key={i} onClick={() => onTab(i)} style={{ flex: 1, background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, padding: "6px 0", color: i === active ? C.green : C.textMuted, fontWeight: i === active ? 900 : 700, fontSize: 11 }}>
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={i === active ? 2.4 : 2} strokeLinecap="round" strokeLinejoin="round">{NAV_ICO[i]}</svg>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={i === active ? 2.4 : 2} strokeLinecap="round" strokeLinejoin="round">{NAV_ICO[ics[i]]}</svg>
           {label}
           {i === active && <span style={{ width: 18, height: 3, borderRadius: 2, background: C.green, marginTop: -1 }} />}
         </button>
