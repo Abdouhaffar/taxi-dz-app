@@ -30,7 +30,8 @@ import { GoogleMap, useJsApiLoader, Marker, DirectionsRenderer, Autocomplete } f
 const DriverDashboard = lazy(()=>import("./DriverDashboard2"));
 import { ShareButton, TierProgress } from "./ReferralShare";
 import { Avatar, PhotoSheet } from "./ProfilePhoto";
-import { HelpMenu, DragSheet } from "./Support";
+import { DragSheet } from "./Support";
+import { OffersList, BottomNav, AccountSheet, InviteCard, SafetyStrip, ShareRideButton } from "./Offers";
 import { SavedPlacesBar, SchedulePicker, scheduleToTimestamp, scheduleValid, PromoBox, OffersBanner, UpcomingRides, HistoryScreen } from "./PassengerExtras";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
@@ -442,6 +443,7 @@ function RatingModal({ booking, driver, onSubmit, onSkip, lang }) {
             {saving?t.loading:t.sendRating}
           </button>
         </div>
+        <ShareRideButton C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} />
       </div>
     </div>
   );
@@ -1509,7 +1511,7 @@ function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
   },[user?.uid]);
 
   useEffect(()=>{ if(distanceKm>0){const p=calcPrice(distanceKm,multiplier,effMin,effRatio);setSuggestedPrice(p);setOfferPrice(p);} },[rideType,distanceKm,tripMin,trafficRatio,trafficOn,PRICING.trafficWilayas.join(",")]);
-  useEffect(()=>{ if(!bookingId||(screen!=="found"&&screen!=="ride")) return; const u=onSnapshot(doc(db,"bookings",bookingId),snap=>{ if(!snap.exists()) return; const d=snap.data(); if(d.status==="accepted"&&d.driverInfo&&screen==="searching"){setSelectedDriver(d.driverInfo);setScreen("found");} if(d.pickupArrivedAt&&!driverArrivedNotified.current){ driverArrivedNotified.current=true; setFcmToast({title:lang==="ar"?"🚕 السائق وصل!":lang==="fr"?"🚕 Le chauffeur est arrivé!":"🚕 Your driver has arrived!",body:lang==="ar"?"السائق بانتظارك عند نقطة الانطلاق — أعطه رمز الركوب":lang==="fr"?"Le chauffeur vous attend — donnez-lui le code":"Your driver is waiting — give them the ride code"}); try{navigator.vibrate&&navigator.vibrate([300,150,300]);}catch(e){} }
+  useEffect(()=>{ if(!bookingId||(screen!=="found"&&screen!=="ride")) return; const u=onSnapshot(doc(db,"bookings",bookingId),snap=>{ if(!snap.exists()) return; const d=snap.data(); if(d.driverInfo&&screen==="found") setSelectedDriver(prev=>JSON.stringify(prev)===JSON.stringify(d.driverInfo)?prev:d.driverInfo); if(d.status==="accepted"&&d.driverInfo&&screen==="searching"){setSelectedDriver(d.driverInfo);setScreen("found");} if(d.pickupArrivedAt&&!driverArrivedNotified.current){ driverArrivedNotified.current=true; setFcmToast({title:lang==="ar"?"🚕 السائق وصل!":lang==="fr"?"🚕 Le chauffeur est arrivé!":"🚕 Your driver has arrived!",body:lang==="ar"?"السائق بانتظارك عند نقطة الانطلاق — أعطه رمز الركوب":lang==="fr"?"Le chauffeur vous attend — donnez-lui le code":"Your driver is waiting — give them the ride code"}); try{navigator.vibrate&&navigator.vibrate([300,150,300]);}catch(e){} }
       if(d.status==="arrived"&&screen==="found"){ setElapsed(0); setScreen("ride"); setFcmToast({title:lang==="ar"?"🚀 بدأت الرحلة":lang==="fr"?"🚀 Le trajet a commencé":"🚀 Trip started",body:lang==="ar"?"تتبّع رحلتك الآن":lang==="fr"?"Suivez votre trajet":"Track your trip now"}); }
       if(d.destNearAt&&!destNearNotified.current){ destNearNotified.current=true; setFcmToast({title:lang==="ar"?"📍 اقتربتما من الوجهة":lang==="fr"?"📍 Vous approchez":"📍 Almost there",body:lang==="ar"?"أنتما قرب وجهتكما":lang==="fr"?"Vous êtes près de la destination":"You are near the destination"}); }
       if((d.status==="completed"||d.status==="rated")&&!tripEndedHandled.current){ tripEndedHandled.current=true; setFcmToast({title:lang==="ar"?"🏁 وصلتما إلى الوجهة":lang==="fr"?"🏁 Vous êtes arrivés":"🏁 You have arrived",body:lang==="ar"?"قيّم رحلتك (يمكنك التخطي)":lang==="fr"?"Évaluez votre trajet (facultatif)":"Rate your trip (optional)"}); try{navigator.vibrate&&navigator.vibrate([300,150,300]);}catch(e){} setScreen("ride"); setShowRating(true); } if(d.driverCurrentLocation){const dLoc=d.driverCurrentLocation;setDriverLocation(dLoc);const pLoc=passengerGPS||(originPlace?getLatLng(originPlace):null);if(pLoc&&screen==="found") setEta(Math.max(1,Math.round(getDistanceKm(dLoc.lat,dLoc.lng,pLoc.lat,pLoc.lng)/0.5)));} }); return()=>u(); },[bookingId,screen,originPlace,passengerGPS,lang]);
@@ -1808,6 +1810,12 @@ function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
     }
     setBookingId(null);setScreen("home");
   };
+  const [showAcct,setShowAcct]=useState(false);
+  // الراكب يقبل عرض سائق (سعر مضاد): تُسنَد الرحلة له بسعر العرض؛ التحقق النهائي في قواعد Firestore
+  const acceptOffer=async o=>{
+    await updateDoc(doc(db,"bookings",bookingId),{status:"accepted",driverId:o.driverId,price:o.price,driverInfo:{uid:o.driverId,name:o.name||"",carBrand:o.carBrand||"",carModel:o.carModel||"",carColor:o.carColor||"",rating:o.rating||null,selfieUrl:o.photo||null,founder:!!o.founder},acceptedAt:serverTimestamp(),offerAccepted:true});
+    setBooking(b=>b?{...b,price:o.price}:b);
+  };
   const finishRide=async()=>{ if(bookingId){try{await updateDoc(doc(db,"bookings",bookingId),{status:"completed",completedAt:serverTimestamp()});}catch(e){}} setShowRating(true); };
   const resetTrip=()=>{ setScreen("home");setShowRating(false);setDistanceKm(0);setBookingId(null);setFinalRating(0);setSelectedDriver(null);setShowChat(false);driverArrivedNotified.current=false;destNearNotified.current=false;tripEndedHandled.current=false; };
   useEffect(()=>{ if(!showRating) return; const tm=setTimeout(()=>resetTrip(),15*60*1000); return()=>clearTimeout(tm); },[showRating]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1821,17 +1829,9 @@ function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
       <LangDropdown lang={lang} setLang={setLang} />
       {showForceLogout&&<ForceLogoutModal lang={lang} onConfirm={handleForceLogout} onCancel={handleForceLogoutCancel} />}
       <TaxiMap origin={null} destination={null} showDrivers={true} fullscreen />
-      {/* شريط علوي عائم */}
-      <div style={{ position:"fixed",top:0,left:0,right:0,zIndex:20,padding:"14px 16px",display:"flex",flexDirection:isRTL?"row":"row-reverse",justifyContent:"space-between",alignItems:"center",pointerEvents:"none" }}>
-        <div style={{ display:"flex",gap:10,pointerEvents:"auto" }}>
-          <button onClick={onLogout} aria-label="logout" style={{ width:46,height:46,borderRadius:"50%",background:C.card,border:"none",boxShadow:"0 4px 16px rgba(0,0,0,0.18)",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center" }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={C.text} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></button>
-          <HelpMenu C={C} lang={lang==="fr"||lang==="en"?lang:"ar"} role="passenger" uid={user?.uid} onSwitchRole={onSwitchRole} />
-        </div>
-        <div style={{ width:46 }} />
-      </div>
       {showPhoto&&<PhotoSheet photo={passengerData?.photoURL} name={passengerName} lang={lang==="fr"||lang==="en"?lang:"ar"} onSave={savePhoto} onClose={()=>setShowPhoto(false)} />}
       {/* اللوحة السفلية */}
-      <DragSheet handleColor="#d4d4d4" base={{ position:"fixed",left:0,right:0,bottom:0,zIndex:20,background:C.card,borderRadius:"28px 28px 0 0",boxShadow:"0 -10px 40px rgba(0,0,0,0.14)",padding:"10px 20px calc(env(safe-area-inset-bottom,0px) + 22px)",animation:"sheetUp .5s cubic-bezier(.2,.8,.2,1) both" }}>
+      <DragSheet handleColor="#d4d4d4" base={{ position:"fixed",left:0,right:0,bottom:"calc(env(safe-area-inset-bottom,0px) + 66px)",zIndex:20,background:C.card,borderRadius:"28px 28px 0 0",boxShadow:"0 -10px 40px rgba(0,0,0,0.14)",padding:"10px 20px 12px",animation:"sheetUp .5s cubic-bezier(.2,.8,.2,1) both" }}>
         <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12 }}>
             <div onClick={()=>setShowPhoto(true)} style={{ position:"relative",cursor:"pointer" }}>
@@ -1853,22 +1853,12 @@ function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
           <span style={{ fontSize:17,fontWeight:700,color:C.text,flex:1 }}>{t.whereGo}</span>
           <span style={{ background:C.card,borderRadius:20,padding:"6px 12px",fontSize:12,fontWeight:700,color:C.text,boxShadow:"0 1px 4px rgba(0,0,0,0.08)" }}>🕒 {lang==="ar"?"لاحقاً":lang==="fr"?"Plus tard":"Later"}</span>
         </div>
-        <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,marginTop:12 }}>
-          {[
-            {k:"book",label:lang==="ar"?"اطلب رحلة":lang==="fr"?"Commander":"Ride",go:"booking",primary:true,
-             ico:<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 17h14M6 17l1.5-6h9L18 17M7.5 11l1-3.5h7l1 3.5"/><circle cx="8" cy="17.5" r="1.3"/><circle cx="16" cy="17.5" r="1.3"/></svg>},
-            {k:"hist",label:lang==="ar"?"رحلاتي":lang==="fr"?"Mes courses":"Trips",go:"history",
-             ico:<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M7 3h10a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1z"/><path d="M9.5 8h5M9.5 12h5"/></svg>},
-            {k:"wal",label:lang==="ar"?"محفظتي":lang==="fr"?"Portefeuille":"Wallet",go:"wallet",
-             ico:<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.1"/></svg>},
-          ].map(x=>(
-            <button key={x.k} onClick={()=>setScreen(x.go)} style={{ background:x.primary?C.dark:C.soft,color:x.primary?"#fff":C.text,border:"none",borderRadius:16,padding:"14px 6px 12px",fontFamily:"inherit",fontWeight:800,fontSize:12.5,cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:6,boxShadow:x.primary?"0 8px 20px rgba(0,0,0,0.25)":"none" }}>
-              {x.ico}{x.label}
-            </button>
-          ))}
-        </div>
-        <div style={{ height:24 }} />
+        <SafetyStrip C={C} lang={L2} />
+        <InviteCard C={C} lang={L2} code={passengerData?.referralCode} />
+        <div style={{ height:8 }} />
       </DragSheet>
+      <BottomNav C={C} lang={L2} active={0} onTab={i=>{ if(i===1) setScreen("history"); else if(i===2) setScreen("wallet"); else if(i===3) setShowAcct(true); }} />
+      {showAcct&&<AccountSheet C={C} lang={L2} uid={user?.uid} onClose={()=>setShowAcct(false)} onLogout={()=>{setShowAcct(false);onLogout();}} onSwitchRole={onSwitchRole} />}
     </div>
   );
 
@@ -2048,6 +2038,7 @@ function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
           <div style={{ flex:1,minWidth:0 }}><div style={{ whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",fontWeight:700 }}>{booking?.originText}</div><div style={{ height:10 }} /><div style={{ whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",fontWeight:700 }}>{booking?.destText}</div></div>
         </div>
       </div>
+      <OffersList bookingId={bookingId} basePrice={booking?.price||0} C={C} lang={L2} onAccept={acceptOffer} />
       <div style={{ margin:"14px 20px 0",color:C.text }}><AdSlot lang={lang} wilaya={adWilaya(booking?.originPlace)} /></div>
       {noDrivers&&(
         <div style={{ margin:"14px 20px",background:C.orangeLight,borderRadius:20,padding:20,border:`1px solid ${C.orange}44`,textAlign:"center" }}>
