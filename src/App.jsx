@@ -31,7 +31,7 @@ const DriverDashboard = lazy(()=>import("./DriverDashboard2"));
 import { ShareButton, TierProgress } from "./ReferralShare";
 import { Avatar, PhotoSheet } from "./ProfilePhoto";
 import { DragSheet } from "./Support";
-import { OffersList, BottomNav, AccountSheet, InviteCard, SafetyStrip, ShareRideButton } from "./Offers";
+import { OffersList, BottomNav, AccountSheet, InviteCard, ShareRideButton } from "./Offers";
 import { SavedPlacesBar, SchedulePicker, scheduleToTimestamp, scheduleValid, PromoBox, OffersBanner, UpcomingRides, HistoryScreen } from "./PassengerExtras";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
@@ -1853,7 +1853,6 @@ function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
           <span style={{ fontSize:17,fontWeight:700,color:C.text,flex:1 }}>{t.whereGo}</span>
           <span style={{ background:C.card,borderRadius:20,padding:"6px 12px",fontSize:12,fontWeight:700,color:C.text,boxShadow:"0 1px 4px rgba(0,0,0,0.08)" }}>🕒 {lang==="ar"?"لاحقاً":lang==="fr"?"Plus tard":"Later"}</span>
         </div>
-        <SafetyStrip C={C} lang={L2} />
         <InviteCard C={C} lang={L2} code={passengerData?.referralCode} />
         <div style={{ height:8 }} />
       </DragSheet>
