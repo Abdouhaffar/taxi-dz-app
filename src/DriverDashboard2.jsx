@@ -15,7 +15,7 @@ const LegalLinks = (p) => (LegalMod.LegalLinks ? <LegalMod.LegalLinks {...p} /> 
 import { useRegions, isEnabled, codeOfLabel } from "./Wilayas";
 import { DriverSharedHub } from "./SharedTrips";
 import { MoneyWallet } from "./Wallet";
-import { DriverOfferBox, FounderBadge } from "./Offers";
+import { DriverOfferBox, FounderBadge, BottomNav } from "./Offers";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
 import { EarningsPro, MissionsScreen, DemandMap } from "./DriverFinance";
@@ -1675,14 +1675,8 @@ export default function DriverDashboard({ user, onLogout, onSwitchRole }) {
         )}
       </div>
 
-      <div style={{ position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:430,background:C.card,borderTop:`1px solid ${C.border}`,display:"flex",padding:"8px 0 20px",zIndex:100 }}>
-        {[{id:"home",label:"الرئيسية",icon:"🏠"},{id:"profile",label:"حسابي",icon:"👤"}].map(t=>(
-          <button key={t.id} onClick={()=>setTab(t.id)} style={{ flex:1,background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:4,padding:"8px 0" }}>
-            <div style={{ fontSize:22,opacity:tab===t.id?1:0.4 }}>{t.icon}</div>
-            <div style={{ fontSize:10,color:tab===t.id?C.green:C.textLight,fontWeight:tab===t.id?700:400 }}>{t.label}</div>
-          </button>
-        ))}
-      </div>
+      <BottomNav C={C} lang="ar" labels={["الرئيسية","الأرباح","المحفظة","حسابي"]} icons={[0,4,2,3]} active={tab==="profile"?3:0}
+        onTab={i=>{ if(i===0) setTab("home"); else if(i===1) setShowEarnings(true); else if(i===2) setShowWallet(true); else setTab("profile"); }} />
       <style>{`@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap'); @keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}} @keyframes spin{to{transform:rotate(360deg)}}`}</style>
     </div>
   );
