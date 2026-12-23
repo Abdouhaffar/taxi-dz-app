@@ -96,8 +96,8 @@ function thumb(src, px = 96) {
     im.onerror = () => res(null); im.src = src;
   });
 }
-export function DriverOfferBox({ booking, uid, data, C, mine, onSent }) {
-  const t = tr("ar");
+export function DriverOfferBox({ booking, uid, data, C, mine, onSent, lang = "ar" }) {
+  const t = tr(lang);
   const base = Math.round(Number(booking.price) || 0);
   const choices = [10, 20, 30].map((p) => ({ p, v: Math.min(Math.round((base * (1 + p / 100)) / 10) * 10, Math.floor(base * (1 + OFFER_MAX_PCT / 100))) })).filter((x) => x.v > base);
   const [sel, setSel] = useState(choices[0]?.v || 0);
