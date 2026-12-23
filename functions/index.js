@@ -204,7 +204,19 @@ exports.onBookingAccepted = functions.firestore
     const after = change.after.data();
     const { bookingId } = context.params;
 
-    if (before.status !== "accepted" && after.status === "accepted") {
+    // عروض السعر المضاد: تُحذف عند خروج الطلب من حالة الانتظار
+    if (before.status === "pending" && after.status !== "pending") {
+      try { await db.recursiveDelete(change.after.ref.collection("offers")); } catch (e) { console.error("offers cleanup", e.message); }
+    }
+    // الراكب قبل عرض سائق: نُبلغ السائق (الراكب هو من قبل فلا حاجة لإشعاره)
+    if (before.status === "pending" && after.status === "accepted" && after.offerAccepted && after.driverId) {
+      try {
+        const dd = (await db.collection("drivers").doc(after.driverId).get()).data();
+        if (dd?.fcmToken) await sendNotification(dd.fcmToken, "🎉 قبل الراكب عرضك", `السعر ${after.price} دج — توجّه إلى نقطة الانطلاق`, { type: "offer_accepted", bookingId, screen: "app" });
+      } catch (e) { console.error("offer accepted notify", e.message); }
+    }
+
+    if (before.status !== "accepted" && after.status === "accepted" && !after.offerAccepted) {
       try {
         const passengerSnap = await db.collection("passengers").doc(after.passengerId).get();
         const passenger = passengerSnap.data();
@@ -1660,10 +1672,34 @@ exports.walletEnsure = onCall({ region: "europe-west1", maxInstances: 60 }, asyn
 exports.onPassengerWallet = functions.runWith({ maxInstances: 20 }).firestore.document("passengers/{uid}").onCreate((s, c) => ensureWallet(c.params.uid).catch((e) => console.error("wallet create", e.message)));
 exports.onDriverWallet = functions.runWith({ maxInstances: 20 }).firestore.document("drivers/{uid}").onCreate((s, c) => ensureWallet(c.params.uid).catch((e) => console.error("wallet create", e.message)));
 
+// عرض سعر جديد من سائق: إشعار فوري للراكب
+exports.onNewOffer = functions.runWith({ maxInstances: 20 }).firestore.document("bookings/{bid}/offers/{did}").onCreate(async (snap, ctx) => {
+  try {
+    const o = snap.data();
+    const b = (await db.collection("bookings").doc(ctx.params.bid).get()).data();
+    if (!b || b.status !== "pending") return null;
+    const p = (await db.collection("passengers").doc(b.passengerId).get()).data();
+    if (p?.fcmToken) await sendNotification(p.fcmToken, "💬 عرض جديد من سائق", `${o.name || "سائق"} يعرض ${o.price} دج — اقبل أو ارفض خلال ثوانٍ`, { type: "new_offer", bookingId: ctx.params.bid, screen: "app" });
+  } catch (e) { console.error("onNewOffer", e.message); }
+  return null;
+});
+
 // نفس الشخص = ملف واحد: عند اعتماد السائق يُوحَّد اسمه الموثَّق في ملف الراكب (ومحفظته واحدة أصلاً بمعرّف المستخدم)
 exports.onDriverApprovedSyncName = functions.runWith({ maxInstances: 10 }).firestore.document("drivers/{uid}").onUpdate(async (chg, ctx) => {
   const a = chg.after.data(), b = chg.before.data();
   if (a.verificationStatus !== "approved" || b.verificationStatus === "approved" || !a.name) return null;
+  // شارة «سائق مؤسِّس» لأول 100 سائق يُعتمدون (عدّاد ذرّي)
+  if (!a.founder) {
+    try {
+      const cRef = db.collection("settings").doc("counters");
+      await db.runTransaction(async (tx) => {
+        const c = await tx.get(cRef); const n = (c.exists ? c.data().founders || 0 : 0);
+        if (n >= 100) return;
+        tx.set(cRef, { founders: n + 1 }, { merge: true });
+        tx.update(chg.after.ref, { founder: true, founderNo: n + 1 });
+      });
+    } catch (e) { console.error("founder", e.message); }
+  }
   try { await db.collection("passengers").doc(ctx.params.uid).set({ uid: ctx.params.uid, name: a.name, phone: a.phone || "", role: "passenger", status: "active" }, { merge: true }); } catch (e) { console.error("sync name", e.message); }
   return null;
 });
@@ -1740,6 +1776,55 @@ exports.adminWalletLookup = onCall({ region: "europe-west1", maxInstances: 20 },
   const [id, w] = await Promise.all([walletIdentity(uid), db.collection("wallets").doc(uid).get()]);
   return { no, uid, name: id.name, phone: id.phone, balance: w.data()?.balance || 0 };
 });
+// ---- حذف الحساب من التطبيق (حق المستخدم): بالكود السري، ويُرفض إن كان رصيد المحفظة غير صفر أو في رحلة نشطة ----
+// يُمحى كل ما يعرّف الشخص (هاتف، صور وثائق، موقع، توكنات، محادثات الشحن، صندوق الإشعارات، المصادقة)؛
+// وتُحفظ فقط سجلات مالية/رحلات مجهولة الهوية للمدة القانونية (دفتر المحفظة يبقى بلا اسم).
+exports.deleteMyAccount = onCall({ region: "europe-west1", memory: "512MiB", timeoutSeconds: 120, maxInstances: 10 }, async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "سجّل الدخول");
+  const uid = req.auth.uid;
+  if (uid.startsWith("admin_")) throw new HttpsError("permission-denied", "غير مسموح");
+  const pin = String(req.data?.pin || "");
+  if (req.data?.confirm !== "DELETE" || pin.length < 4) throw new HttpsError("invalid-argument", "أكّد الحذف وأدخل كود الحساب");
+  await pinLockCheck(uid);
+  if (!(await verifyPinFor(uid, pin))) { await pinFail(uid); throw new HttpsError("invalid-argument", "كود الحساب غير صحيح"); }
+  await pinOkReset(uid);
+  const w = await db.collection("wallets").doc(uid).get();
+  if ((w.exists ? w.data().balance || 0 : 0) > 0) throw new HttpsError("failed-precondition", "رصيد محفظتك غير صفر. استهلكه أو حوّله، أو تواصل مع الدعم قبل الحذف.");
+  const [asP, asD, asDs] = await Promise.all([
+    db.collection("bookings").where("passengerId", "==", uid).where("status", "in", ["pending", "accepted", "arrived"]).limit(1).get(),
+    db.collection("bookings").where("driverId", "==", uid).where("status", "in", ["accepted", "arrived"]).limit(1).get(),
+    db.collection("shared_trips").where("driverId", "==", uid).where("status", "in", ["open", "started"]).limit(1).get(),
+  ]);
+  if (!asP.empty || !asD.empty || !asDs.empty) throw new HttpsError("failed-precondition", "لديك رحلة جارية أو مفتوحة. أنهِها أو ألغِها أولاً.");
+  const hadDriver = (await db.collection("drivers").doc(uid).get()).exists;
+  // 1) إخفاء الهوية في سجلات الرحلات (نبقي الرحلة للسلامة والنزاعات بلا بيانات تعريفية)
+  for (const [field, upd] of [["passengerId", { passengerName: "مستخدم محذوف", passengerPhone: FV.delete(), passengerPhoto: FV.delete() }], ["driverId", { driverInfo: { name: "سائق محذوف" } }]]) {
+    for (let i = 0; i < 20; i++) {
+      const q = await db.collection("bookings").where(field, "==", uid).limit(200).get();
+      const todo = q.docs.filter((d) => !d.data().anonymized);
+      if (!todo.length) break;
+      const b = db.batch(); todo.forEach((d) => b.update(d.ref, { ...upd, anonymized: true })); await b.commit();
+    }
+  }
+  // 2) محو ما يعرّف الشخص
+  await Promise.all([
+    db.recursiveDelete(db.collection("topup_chats").doc(uid)),
+    db.recursiveDelete(db.collection("users_inbox").doc(uid)),
+    db.recursiveDelete(db.collection("drivers").doc(uid)),
+    db.recursiveDelete(db.collection("passengers").doc(uid)),
+    db.collection("driver_locs").doc(uid).delete(),
+    db.collection("sessions").doc(uid).delete(),
+    db.collection("user_secrets").doc(uid).delete(),
+    db.collection("pin_attempts").doc(uid).delete(),
+    db.collection("admin_views").where("targetUid", "==", uid).get().then((q) => Promise.all(q.docs.map((d) => d.ref.update({ targetName: "محذوف" })))),
+  ]);
+  // 3) المحفظة: تُغلق (يبقى دفتر الحركات المجهول للمدة القانونية)
+  if (w.exists) await w.ref.set({ closed: true, closedAt: FV.serverTimestamp(), balance: 0 }, { merge: true });
+  await db.collection("deleted_accounts").doc(uid).set({ at: FV.serverTimestamp(), hadDriver, via: "app" });
+  try { await admin.auth().deleteUser(uid); } catch (e) { console.error("deleteUser", uid, e.message); }
+  return { ok: true };
+});
+
 // ---- للأدمن: «ملف المستخدم» — أقل صلاحية ممكنة + سجل لكل اطلاع ----
 // - الأدمن الثانوي: مستخدمو ولاياته فقط (assertWilaya). المدير الرئيسي: الجميع.
 // - الهاتف مخفي افتراضياً؛ كشفه يتطلب سبباً ويُسجَّل.
