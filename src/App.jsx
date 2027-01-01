@@ -22,7 +22,7 @@ import {
   doc, setDoc, getDoc, serverTimestamp, addDoc, collection,
   onSnapshot, updateDoc, getDocs, query, where, orderBy, limit, increment
 } from "firebase/firestore";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions, httpsCallable } from "./CallWrap";
 
 // Cloud Functions منشورة على europe-west1 — غيّر المنطقة إذا نشرت في مكان آخر
 const cloudFunctions = getFunctions(undefined, "europe-west1");
@@ -1073,7 +1073,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
       onSuccess(role);
     } catch(e) {
       setVerified(false);
-      const locked = e.code==="functions/resource-exhausted"||e.details?.code==="resource-exhausted"||/قفل|resource-exhausted/i.test(e.message||"");
+      const locked = e.code==="functions/resource-exhausted"||e.details?.code==="resource-exhausted"||/قفل|verrouill|locked|resource-exhausted/i.test(e.message||"");
       if(!locked&&stage!=="verify"){ console.error("register failed at",stage,e); setError((lang==="ar"?"تعذّر إكمال التسجيل — الخطوة: ":"Échec à l’étape : ")+stage+" ("+(e.code||e.message||"")+")"); } else setError(locked?(lang==="ar"?"تم قفل حسابك مؤقتاً 24 ساعة بسبب محاولات خاطئة متكررة":"Compte verrouillé 24h — trop de tentatives"):(lang==="ar"?"رمز التحقق خاطئ أو منتهي":"Code incorrect ou expiré"));
       setOtp(Array(OTP_LEN).fill(""));
       setTimeout(() => otpRefs[0].current?.focus(), 100);
@@ -1097,7 +1097,7 @@ function AuthForm({ role, onSuccess, onBack, lang, setLang, resetGuardRef }) {
       await signInWithCustomToken(auth, data.customToken);
       setStep("newpin");
     } catch(e) {
-      const locked = e.code==="functions/resource-exhausted"||e.details?.code==="resource-exhausted"||/قفل|resource-exhausted/i.test(e.message||"");
+      const locked = e.code==="functions/resource-exhausted"||e.details?.code==="resource-exhausted"||/قفل|verrouill|locked|resource-exhausted/i.test(e.message||"");
       setError(locked?(lang==="ar"?"تم قفل حسابك مؤقتاً 24 ساعة بسبب محاولات خاطئة متكررة":"Compte verrouillé 24h — trop de tentatives"):(lang==="ar"?"رمز التحقق خاطئ":"Code incorrect"));
       setOtp(Array(OTP_LEN).fill(""));
       setTimeout(() => otpRefs[0].current?.focus(), 100);
@@ -2184,6 +2184,10 @@ export default function App() {
 
   const theme=useThemeMode();
   const changeLang=l=>{setLang(l);localStorage.setItem("taxidz_lang",l);};
+  // نحفظ لغة المستخدم في ملفه ليرسل الخادم الإشعارات بلغته
+  useEffect(()=>{
+    if(screen==="app"&&user?.uid&&role){ updateDoc(doc(db,role==="driver"?"drivers":"passengers",user.uid),{lang}).catch(()=>{}); }
+  },[lang,screen,role,user?.uid]);
   const resetGuardRef = useRef(false);
 
   useEffect(()=>{
