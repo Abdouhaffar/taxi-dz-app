@@ -46,6 +46,10 @@ function normalizePhone(raw) {
 // ==================  1) نظام الإشعارات (FCM)  =================
 // ============================================================
 
+// لغة إشعارات المستخدم (محفوظة في ملفه من التطبيق): ar | fr | en
+const lg = (d) => { const l = d && d.lang; return l === "fr" || l === "en" ? l : "ar"; };
+const L3 = (l, ar, fr, en) => (l === "fr" ? fr : l === "en" ? en : ar);
+
 async function sendNotification(token, title, body, data = {}) {
   if (!token) return null;
   try {
@@ -212,7 +216,7 @@ exports.onBookingAccepted = functions.firestore
     if (before.status === "pending" && after.status === "accepted" && after.offerAccepted && after.driverId) {
       try {
         const dd = (await db.collection("drivers").doc(after.driverId).get()).data();
-        if (dd?.fcmToken) await sendNotification(dd.fcmToken, "🎉 قبل الراكب عرضك", `السعر ${after.price} دج — توجّه إلى نقطة الانطلاق`, { type: "offer_accepted", bookingId, screen: "app" });
+        if (dd?.fcmToken) await sendNotification(dd.fcmToken, L3(lg(dd), "🎉 قبل الراكب عرضك", "🎉 Le passager a accepté votre offre", "🎉 The rider accepted your offer"), L3(lg(dd), `السعر ${after.price} دج — توجّه إلى نقطة الانطلاق`, `Prix ${after.price} DA — rendez-vous au point de départ`, `Price ${after.price} DA — head to the pickup point`), { type: "offer_accepted", bookingId, screen: "app" });
       } catch (e) { console.error("offer accepted notify", e.message); }
     }
 
@@ -225,8 +229,8 @@ exports.onBookingAccepted = functions.firestore
         const driver = after.driverInfo;
         await sendNotification(
           passenger.fcmToken,
-          "✅ تم قبول طلبك!",
-          `🚕 ${driver?.name||"السائق"} في طريقه إليك · ${driver?.carBrand} ${driver?.carModel}`,
+          L3(lg(passenger), "✅ تم قبول طلبك!", "✅ Votre demande est acceptée !", "✅ Your request was accepted!"),
+          L3(lg(passenger), `🚕 ${driver?.name||"السائق"} في طريقه إليك · ${driver?.carBrand} ${driver?.carModel}`, `🚕 ${driver?.name||"Le chauffeur"} arrive · ${driver?.carBrand} ${driver?.carModel}`, `🚕 ${driver?.name||"Your driver"} is on the way · ${driver?.carBrand} ${driver?.carModel}`),
           { type: "booking_accepted", bookingId, screen: "app", driverName: driver?.name||"" }
         );
       } catch (e) { console.error("خطأ في onBookingAccepted:", e); }
@@ -240,8 +244,8 @@ exports.onBookingAccepted = functions.firestore
 
         await sendNotification(
           passenger.fcmToken,
-          "🚕 السائق وصل!",
-          "السائق بانتظارك عند نقطة الانطلاق",
+          L3(lg(passenger), "🚕 السائق وصل!", "🚕 Votre chauffeur est arrivé !", "🚕 Your driver has arrived!"),
+          L3(lg(passenger), "السائق بانتظارك عند نقطة الانطلاق", "Le chauffeur vous attend au point de départ", "Your driver is waiting at the pickup point"),
           { type: "driver_arrived", bookingId, screen: "app" }
         );
       } catch (e) { console.error("خطأ في onDriverArrived:", e); }
@@ -255,8 +259,8 @@ exports.onBookingAccepted = functions.firestore
 
         await sendNotification(
           passenger.fcmToken,
-          "❌ تم إلغاء الرحلة",
-          "ألغى السائق رحلتك — ابحث عن سائق آخر",
+          L3(lg(passenger), "❌ تم إلغاء الرحلة", "❌ Course annulée", "❌ Trip cancelled"),
+          L3(lg(passenger), "ألغى السائق رحلتك — ابحث عن سائق آخر", "Le chauffeur a annulé — cherchez un autre chauffeur", "The driver cancelled — look for another driver"),
           { type: "booking_cancelled", bookingId, screen: "app" }
         );
       } catch (e) { console.error("خطأ في onBookingCancelled:", e); }
@@ -270,8 +274,8 @@ exports.onBookingAccepted = functions.firestore
           if (driver?.fcmToken) {
             await sendNotification(
               driver.fcmToken,
-              "🏁 انتهت الرحلة!",
-              `💰 ربحت ${after.price} دج · ⭐ لا تنسَ تقييم الراكب`,
+              L3(lg(driver), "🏁 انتهت الرحلة!", "🏁 Course terminée !", "🏁 Trip finished!"),
+              L3(lg(driver), `💰 ربحت ${after.price} دج · ⭐ لا تنسَ تقييم الراكب`, `💰 Vous avez gagné ${after.price} DA · ⭐ N'oubliez pas d'évaluer le passager`, `💰 You earned ${after.price} DA · ⭐ Don't forget to rate the rider`),
               { type: "trip_completed", bookingId, screen: "home" }
             );
           }
@@ -297,23 +301,26 @@ exports.onNewChatMessage = functions.firestore
       const senderId = message.senderId;
       let recipientToken = null;
       let recipientName = "";
+      let recipientLang = "ar";
 
       if (senderId === booking.passengerId) {
         const driverSnap = await db.collection("drivers").doc(booking.driverId || booking.driverInfo?.uid || "_none_").get();
         recipientToken = driverSnap.data()?.fcmToken;
-        recipientName = booking.passengerName || "الراكب";
+        recipientLang = lg(driverSnap.data());
+        recipientName = booking.passengerName || L3(recipientLang, "الراكب", "Passager", "Rider");
       } else {
         const passengerSnap = await db.collection("passengers").doc(booking.passengerId).get();
         recipientToken = passengerSnap.data()?.fcmToken;
-        recipientName = booking.driverInfo?.name || "السائق";
+        recipientLang = lg(passengerSnap.data());
+        recipientName = booking.driverInfo?.name || L3(recipientLang, "السائق", "Chauffeur", "Driver");
       }
 
       if (!recipientToken) return null;
 
       await sendNotification(
         recipientToken,
-        `💬 رسالة من ${message.senderName || recipientName}`,
-        message.text?.substring(0, 100) || "رسالة جديدة",
+        L3(recipientLang, `💬 رسالة من ${message.senderName || recipientName}`, `💬 Message de ${message.senderName || recipientName}`, `💬 Message from ${message.senderName || recipientName}`),
+        message.text?.substring(0, 100) || L3(recipientLang, "رسالة جديدة", "Nouveau message", "New message"),
         { type: "new_message", bookingId, screen: "chat" }
       );
     } catch (e) { console.error("خطأ في onNewChatMessage:", e); }
@@ -354,8 +361,8 @@ exports.onNewRating = functions.firestore
       const starsTxt = "⭐".repeat(stars);
       await sendNotification(
         driver.fcmToken,
-        `${starsTxt} تقييم جديد`,
-        rating.comment ? `"${rating.comment.substring(0, 80)}"` : `حصلت على ${stars}/5 نجوم`,
+        L3(lg(driver), `${starsTxt} تقييم جديد`, `${starsTxt} Nouvelle évaluation`, `${starsTxt} New rating`),
+        rating.comment ? `"${rating.comment.substring(0, 80)}"` : L3(lg(driver), `حصلت على ${stars}/5 نجوم`, `Vous avez reçu ${stars}/5 étoiles`, `You got ${stars}/5 stars`),
         { type: "new_rating", screen: "profile" }
       );
     } catch (e) { console.error("خطأ في onNewRating:", e); }
@@ -374,8 +381,8 @@ exports.onSubscriptionApproved = functions.firestore
         if (!after.fcmToken) return null;
         await sendNotification(
           after.fcmToken,
-          "✅ تم تفعيل اشتراكك!",
-          `🎉 اشتراك ${after.subscription.planLabel} نشط الآن · ${after.subscription.duration} يوم`,
+          L3(lg(after), "✅ تم تفعيل اشتراكك!", "✅ Abonnement activé !", "✅ Subscription activated!"),
+          L3(lg(after), `🎉 اشتراك ${after.subscription.planLabel} نشط الآن · ${after.subscription.duration} يوم`, `🎉 Abonnement ${after.subscription.planLabel} actif · ${after.subscription.duration} jour(s)`, `🎉 ${after.subscription.planLabel} plan is now active · ${after.subscription.duration} day(s)`),
           { type: "subscription_activated", screen: "profile" }
         );
       } catch (e) { console.error("خطأ في onSubscriptionApproved:", e); }
@@ -386,8 +393,8 @@ exports.onSubscriptionApproved = functions.firestore
         if (!after.fcmToken) return null;
         await sendNotification(
           after.fcmToken,
-          "❌ تم رفض طلب التوثيق",
-          after.rejectionReason ? `السبب: ${after.rejectionReason}` : "يرجى مراجعة بياناتك وإعادة التقديم",
+          L3(lg(after), "❌ تم رفض طلب التوثيق", "❌ Vérification refusée", "❌ Verification rejected"),
+          after.rejectionReason ? L3(lg(after), `السبب: ${after.rejectionReason}`, `Motif : ${after.rejectionReason}`, `Reason: ${after.rejectionReason}`) : L3(lg(after), "يرجى مراجعة بياناتك وإعادة التقديم", "Vérifiez vos données et soumettez à nouveau", "Please review your details and resubmit"),
           { type: "verification_rejected", screen: "profile" }
         );
       } catch (e) { console.error("خطأ في onVerificationRejected:", e); }
@@ -398,8 +405,8 @@ exports.onSubscriptionApproved = functions.firestore
         if (!after.fcmToken) return null;
         await sendNotification(
           after.fcmToken,
-          "✅ تم قبول توثيقك!",
-          "🎉 مرحباً بك في AL-BURAQ — يمكنك الآن استقبال الطلبات",
+          L3(lg(after), "✅ تم قبول توثيقك!", "✅ Vérification approuvée !", "✅ Verification approved!"),
+          L3(lg(after), "🎉 مرحباً بك في AL-BURAQ — يمكنك الآن استقبال الطلبات", "🎉 Bienvenue sur AL-BURAQ — vous pouvez maintenant recevoir des courses", "🎉 Welcome to AL-BURAQ — you can now receive requests"),
           { type: "verification_approved", screen: "home" }
         );
       } catch (e) { console.error("خطأ في onVerificationApproved:", e); }
@@ -488,7 +495,7 @@ async function processReferral(snap, collectionName) {
     const count = (refSnap.data().referralCount || 0) + 1;
     const per = referralPerInvite(count);
     const bonus = REFERRAL_BONUSES[count] || 0;
-    reward = { count, per, bonus, total: per + bonus, token: refSnap.data().fcmToken || null };
+    reward = { count, per, bonus, total: per + bonus, token: refSnap.data().fcmToken || null, lang: lg(refSnap.data()) };
     const FV = admin.firestore.FieldValue;
     tx.update(refDoc.ref, { referralCount: count, points: FV.increment(per + bonus) });
     tx.update(snap.ref, { referralRewarded: true, points: FV.increment(REFERRAL_WELCOME) });
@@ -501,8 +508,8 @@ async function processReferral(snap, collectionName) {
   if (reward?.token) {
     await sendNotification(
       reward.token,
-      "🎉 صديقك انضم بكودك!",
-      `+${reward.total} نقطة${reward.bonus ? ` (منها مكافأة ${reward.bonus})` : ""} · عدد دعواتك: ${reward.count}`,
+      L3(reward.lang, "🎉 صديقك انضم بكودك!", "🎉 Votre ami a rejoint avec votre code !", "🎉 Your friend joined with your code!"),
+      L3(reward.lang, `+${reward.total} نقطة${reward.bonus ? ` (منها مكافأة ${reward.bonus})` : ""} · عدد دعواتك: ${reward.count}`, `+${reward.total} points${reward.bonus ? ` (dont bonus ${reward.bonus})` : ""} · invitations : ${reward.count}`, `+${reward.total} points${reward.bonus ? ` (incl. ${reward.bonus} bonus)` : ""} · invites: ${reward.count}`),
       { type: "referral_reward", screen: "wallet" }
     );
   }
@@ -1679,7 +1686,7 @@ exports.onNewOffer = functions.runWith({ maxInstances: 20 }).firestore.document(
     const b = (await db.collection("bookings").doc(ctx.params.bid).get()).data();
     if (!b || b.status !== "pending") return null;
     const p = (await db.collection("passengers").doc(b.passengerId).get()).data();
-    if (p?.fcmToken) await sendNotification(p.fcmToken, "💬 عرض جديد من سائق", `${o.name || "سائق"} يعرض ${o.price} دج — اقبل أو ارفض خلال ثوانٍ`, { type: "new_offer", bookingId: ctx.params.bid, screen: "app" });
+    if (p?.fcmToken) await sendNotification(p.fcmToken, L3(lg(p), "💬 عرض جديد من سائق", "💬 Nouvelle offre d'un chauffeur", "💬 New offer from a driver"), L3(lg(p), `${o.name || "سائق"} يعرض ${o.price} دج — اقبل أو ارفض خلال ثوانٍ`, `${o.name || "Un chauffeur"} propose ${o.price} DA — acceptez ou refusez vite`, `${o.name || "A driver"} offers ${o.price} DA — accept or decline soon`), { type: "new_offer", bookingId: ctx.params.bid, screen: "app" });
   } catch (e) { console.error("onNewOffer", e.message); }
   return null;
 });
