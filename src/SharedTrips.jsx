@@ -3,7 +3,7 @@
 import { C } from "./Theme";
 import { useState, useEffect, useMemo } from "react";
 import { collection, query, where, onSnapshot, addDoc, doc, updateDoc, serverTimestamp, limit } from "firebase/firestore";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions, httpsCallable } from "./CallWrap";
 import { db } from "./firebase";
 import { dl, dir, dv } from "./DriverI18n";
 import { sharedPrice, wilayaByCode, wilayaLabel, wilayaOf, roadKm, WILAYA_LIST, isEnabled, codeOfLabel } from "./Wilayas";
