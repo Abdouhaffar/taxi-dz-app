@@ -2,7 +2,7 @@
 // السائق: أرباح (يومي/أسبوعي/شهري) + دفتر نقدي ومصاريف، المهام والحوافز، خريطة الطلب المرتفع
 import { useState, useEffect, useMemo, useRef } from "react";
 import { collection, query, where, orderBy, limit, getDocs, onSnapshot, addDoc, deleteDoc, doc, serverTimestamp, Timestamp } from "firebase/firestore";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions, httpsCallable } from "./CallWrap";
 import { GoogleMap, Marker, Circle } from "@react-google-maps/api";
 import { db } from "./firebase";
 import { tt, dir, dl, loc } from "./DriverI18n";
