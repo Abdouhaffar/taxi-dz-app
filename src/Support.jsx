@@ -3,9 +3,16 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { doc, onSnapshot } from "firebase/firestore";
-import { db } from "./firebase";
+import { db, auth } from "./firebase";
+import { getFunctions, httpsCallable } from "./CallWrap";
+import { signOut } from "firebase/auth";
 
-const VERSION = "v2.7";
+const VERSION = "v2.8";
+const DEL = {
+  ar: { row: "حذف حسابي نهائياً", title: "حذف الحساب", body: "سيُمحى حسابك (راكباً وسائقاً) وبياناتك الشخصية ووثائقك نهائياً ولا يمكن التراجع. يجب أن يكون رصيد محفظتك صفراً وألا تكون لديك رحلة جارية. تُبقى سجلات الرحلات والحركات المالية مجهولة الهوية للمدة التي يفرضها القانون.", pin: "كود الحساب", go: "حذف نهائي", cancel: "إلغاء", wait: "جارٍ الحذف…", err: "تعذّر الحذف" },
+  fr: { row: "Supprimer mon compte", title: "Suppression du compte", body: "Votre compte (passager et chauffeur), vos données personnelles et vos documents seront définitivement effacés. Le solde du portefeuille doit être nul et aucune course ne doit être en cours. Les historiques de courses et mouvements financiers sont conservés sous forme anonymisée pendant la durée légale.", pin: "Code du compte", go: "Supprimer définitivement", cancel: "Annuler", wait: "Suppression…", err: "Échec de la suppression" },
+  en: { row: "Delete my account", title: "Delete account", body: "Your account (rider and driver), personal data and documents will be permanently erased. Your wallet balance must be zero and you must have no active trip. Trip and financial records are kept anonymized for the legally required period.", pin: "Account code", go: "Delete permanently", cancel: "Cancel", wait: "Deleting…", err: "Deletion failed" },
+};
 const S = {
   ar: { menu: "القائمة", contact: "الاتصال بالإدارة", faq: "الأسئلة الشائعة", report: "الإبلاغ عن مشكلة", privacy: "سياسة الخصوصية", terms: "شروط الاستخدام", about: "عن التطبيق", none: "وسيلة التواصل لم تُضبط بعد", help: "المساعدة والدعم", close: "إغلاق", hi: "مرحباً، أحتاج مساعدة في تطبيق البراق",
         rep: "مرحباً، أريد الإبلاغ عن مشكلة في تطبيق البراق",
@@ -46,6 +53,7 @@ export function SupportItems({ C, lang = "ar", role = "", uid = "", onDone }) {
   const sup = useSupport();
   const [faqOpen, setFaqOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [delOpen, setDelOpen] = useState(false);
   const rtl = lang === "ar";
   const meta = `\n\n(${role || "user"} · ${String(uid).slice(0, 8)} · ${VERSION})`;
   const open = (url) => { if (url) { window.open(url, "_blank", "noopener"); onDone && onDone(); } };
@@ -74,9 +82,41 @@ export function SupportItems({ C, lang = "ar", role = "", uid = "", onDone }) {
       {row("🔒", t.privacy, () => open("/privacy"))}
       {row("📄", t.terms, () => open("/terms"))}
       {row("ℹ️", t.about, () => setAboutOpen((o) => !o))}
+      {row("🗑️", (DEL[lang] || DEL.ar).row, () => setDelOpen(true))}
+      {delOpen && <DeleteAccount C={C} lang={lang} onClose={() => setDelOpen(false)} />}
       {aboutOpen && <div style={{ fontSize: 12, color: C.textMuted, padding: "4px 8px" }}>AL-BURAQ · {VERSION}{sup.hours ? ` · ${sup.hours}` : ""}</div>}
     </div>
   );
+}
+
+// ---------- حذف الحساب (بالكود السري) ----------
+function DeleteAccount({ C, lang, onClose }) {
+  const d = DEL[lang] || DEL.ar;
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const go = async () => {
+    setBusy(true); setErr("");
+    try {
+      await httpsCallable(getFunctions(undefined, "europe-west1"), "deleteMyAccount")({ pin, confirm: "DELETE" });
+      try { await signOut(auth); } catch (e) {}
+      try { localStorage.clear(); sessionStorage.clear(); } catch (e) {}
+      window.location.replace("/");
+    } catch (e) { setErr((e.message || d.err).replace(/^.*?: /, "")); setBusy(false); }
+  };
+  return createPortal(
+    <div style={{ position: "fixed", inset: 0, zIndex: 100001, background: "rgba(0,0,0,.6)", display: "flex", alignItems: "center", justifyContent: "center", padding: 18, direction: lang === "ar" ? "rtl" : "ltr" }}>
+      <div style={{ background: C.card, borderRadius: 20, padding: 20, width: "100%", maxWidth: 380, color: C.text, fontFamily: "inherit" }}>
+        <div style={{ fontWeight: 900, fontSize: 17, marginBottom: 8 }}>🗑️ {d.title}</div>
+        <div style={{ fontSize: 13, lineHeight: 1.8, color: C.textMuted, marginBottom: 12 }}>{d.body}</div>
+        <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 8))} placeholder={d.pin} style={{ width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 12, border: `1px solid ${C.border}`, background: C.bg, color: C.text, fontSize: 16, textAlign: "center", letterSpacing: 6, fontFamily: "inherit" }} />
+        {err && <div style={{ color: "#e5484d", fontSize: 12.5, marginTop: 10, lineHeight: 1.6 }}>{err}</div>}
+        <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+          <button onClick={onClose} disabled={busy} style={{ flex: 1, padding: 12, borderRadius: 12, border: `1px solid ${C.border}`, background: "transparent", color: C.text, fontFamily: "inherit", fontWeight: 700, cursor: "pointer" }}>{d.cancel}</button>
+          <button onClick={go} disabled={busy || pin.length < 4} style={{ flex: 1, padding: 12, borderRadius: 12, border: "none", background: busy || pin.length < 4 ? "#999" : "#e5484d", color: "#fff", fontFamily: "inherit", fontWeight: 800, cursor: "pointer" }}>{busy ? d.wait : d.go}</button>
+        </div>
+      </div>
+    </div>, document.body);
 }
 
 // ---------- لوحة سفلية يتحكم المستخدم بحجمها بسحب المقبض، ومحتواها قابل للتمرير ----------
