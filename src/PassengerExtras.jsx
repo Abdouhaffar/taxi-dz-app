@@ -3,7 +3,7 @@
 import { C } from "./Theme";
 import { useState, useEffect, useMemo } from "react";
 import { collection, query, where, orderBy, limit, getDocs, onSnapshot, updateDoc, doc, Timestamp } from "firebase/firestore";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions, httpsCallable } from "./CallWrap";
 import { db } from "./firebase";
 
 const K = { get dark(){return C.dark;}, get red(){return C.green;}, get ok(){return C.ok;}, get okBg(){return C.okLight;}, get muted(){return C.textMuted;}, get line(){return C.border;}, get soft(){return C.soft;}, get warn(){return "#d98a00";} };
