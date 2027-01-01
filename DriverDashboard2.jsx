@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from "react";
-import { doc, onSnapshot, updateDoc, setDoc, getDoc, serverTimestamp, collection, query, where, addDoc, orderBy, getDocs, limit, increment } from "firebase/firestore";
+import { doc, onSnapshot, updateDoc, setDoc, getDoc, deleteDoc, serverTimestamp, collection, query, where, addDoc, orderBy, getDocs, limit, increment } from "firebase/firestore";
 import { GoogleMap, useJsApiLoader, Marker, DirectionsRenderer } from "@react-google-maps/api";
 import { db, requestNotificationPermission, onForegroundMessage } from "./firebase";
+import { Collapsible, SupportItems } from "./Support";
 import { useSingleSession, KickedScreen } from "./DeviceGuard";
 import { unlockSound, playAlert, playPing } from "./Sound";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions, httpsCallable } from "./CallWrap";
 import { ShareButton, TierProgress } from "./ReferralShare";
 import { Avatar } from "./ProfilePhoto";
 import { RideCodeGate, TagPicker } from "./TripKit";
@@ -13,9 +14,12 @@ import * as LegalMod from "./Legal";
 const LegalLinks = (p) => (LegalMod.LegalLinks ? <LegalMod.LegalLinks {...p} /> : null);
 import { useRegions, isEnabled, codeOfLabel } from "./Wilayas";
 import { DriverSharedHub } from "./SharedTrips";
+import { MoneyWallet } from "./Wallet";
+import { DriverOfferBox, FounderBadge, BottomNav } from "./Offers";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
 import { EarningsPro, MissionsScreen, DemandMap } from "./DriverFinance";
+import { setDL, dl, dir, tt, dv, arrow, loc } from "./DriverI18n";
 
 const cloudFunctions = getFunctions(undefined, "europe-west1");
 
@@ -25,15 +29,18 @@ const SESSION_KEY = "taxidz_session_id";
 
 
 
-const PRICING={ perKm:30, base:40, min:100, perMin:0, surge:1, trafficK:1, trafficMax:1.5, trafficWilayas:[], mult:{ economy:1, comfort:1.4, xl:1.8 } };
+const PRICING={ perKm:30, base:40, min:100, perMin:0, surge:1, trafficK:1, trafficMax:1.5, trafficWilayas:[], dispatchRadiusKm:8, mult:{ economy:1, comfort:1.4, xl:1.8 } };
 const pricingListeners=new Set();
 try{ onSnapshot(doc(db,"settings","pricing"),snap=>{ if(!snap.exists())return; const d=snap.data();
-  if(d.perKm>0)PRICING.perKm=d.perKm; if(d.base>=0)PRICING.base=d.base; if(d.min>0)PRICING.min=d.min; if(d.perMin>=0)PRICING.perMin=d.perMin; if(d.surge>=1)PRICING.surge=d.surge; if(d.trafficK>=0)PRICING.trafficK=d.trafficK; if(d.trafficMax>=1)PRICING.trafficMax=d.trafficMax; PRICING.trafficWilayas=Array.isArray(d.trafficWilayas)?d.trafficWilayas.map(String):[]; if(d.mult)PRICING.mult={...PRICING.mult,...d.mult};
+  if(d.perKm>0)PRICING.perKm=d.perKm; if(d.base>=0)PRICING.base=d.base; if(d.min>0)PRICING.min=d.min; if(d.perMin>=0)PRICING.perMin=d.perMin; if(d.surge>=1)PRICING.surge=d.surge; if(d.trafficK>=0)PRICING.trafficK=d.trafficK; if(d.trafficMax>=1)PRICING.trafficMax=d.trafficMax; PRICING.trafficWilayas=Array.isArray(d.trafficWilayas)?d.trafficWilayas.map(String):[]; if(d.dispatchRadiusKm>0)PRICING.dispatchRadiusKm=Number(d.dispatchRadiusKm); if(d.mult)PRICING.mult={...PRICING.mult,...d.mult};
   pricingListeners.forEach(f=>f()); },()=>{}); }catch(e){}
 const usePricing=()=>{ const [,setV]=useState(0); useEffect(()=>{ const f=()=>setV(v=>v+1); pricingListeners.add(f); return ()=>pricingListeners.delete(f); },[]); };
 const autoSurge=(r)=>{ const k=PRICING.trafficK,mx=PRICING.trafficMax; if(!(r>1.2)||!(mx>1)) return 1; return Math.min(mx,1+(r-1.2)*k); };
 const calcPrice=(km,rideType,minutes=0,ratio=1)=>{ if(!km||km<=0) return PRICING.min; const p=Math.round((PRICING.base+km*PRICING.perKm+(minutes||0)*(PRICING.perMin||0))*(PRICING.mult[rideType]||1)*(PRICING.surge||1)*autoSurge(ratio)/10)*10; return km<2?Math.max(p,PRICING.min):p; };
 const getDistKm=(lat1,lng1,lat2,lng2)=>{ const R=6371,dLat=(lat2-lat1)*Math.PI/180,dLng=(lng2-lng1)*Math.PI/180,a=Math.sin(dLat/2)**2+Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLng/2)**2; return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a)); };
+// نطاق وصول الطلب: يبدأ بالنطاق الأساسي ثم يتّسع تدريجياً إن لم يقبله أحد (45ث ← ×1.5، 120ث ← ×2.5)
+const reqRadiusKm=(b)=>{ const base=PRICING.dispatchRadiusKm||8; const age=Date.now()-(b.createdAt?.toMillis?.()||Date.now()); return age<45000?base:age<120000?base*1.5:base*2.5; };
+const isNearReq=(b,loc)=>{ if(!loc||b.originLat==null||b.originLng==null) return true; /* موقع غير معروف: لا نخفي الطلب */ return getDistKm(loc.lat,loc.lng,b.originLat,b.originLng)<=reqRadiusKm(b); };
 const openNavigation=(lat,lng)=>window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving&dir_action=navigate`,"_blank");
 
 // تنبيه صوتي + اهتزاز عند وصول طلب جديد — لا يعتمد على ملف صوت خارجي (Web Audio API)
@@ -105,28 +112,28 @@ function DriverReportModal({ targetId, targetName, driverId, driverName, onClose
   };
   return (
     <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",display:"flex",alignItems:"flex-end",justifyContent:"center",zIndex:2000,backdropFilter:"blur(4px)" }}>
-      <div style={{ background:C.card,borderRadius:"24px 24px 0 0",padding:"28px 24px 40px",width:"100%",maxWidth:430,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl" }}>
+      <div style={{ background:C.card,borderRadius:"24px 24px 0 0",padding:"28px 24px 40px",width:"100%",maxWidth:430,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir() }}>
         {done?(
           <div style={{ textAlign:"center",padding:"20px 0" }}>
             <div style={{ fontSize:56,marginBottom:12 }}>✅</div>
-            <div style={{ fontWeight:900,fontSize:18,color:C.text,marginBottom:8 }}>تم إرسال التبليغ</div>
-            <button onClick={onClose} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"12px 32px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer" }}>إغلاق</button>
+            <div style={{ fontWeight:900,fontSize:18,color:C.text,marginBottom:8 }}>{tt("تم إرسال التبليغ")}</div>
+            <button onClick={onClose} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"12px 32px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer" }}>{tt("إغلاق")}</button>
           </div>
         ):(
           <>
-            <div style={{ textAlign:"center",marginBottom:20 }}><div style={{ fontSize:40,marginBottom:8 }}>🚨</div><div style={{ fontWeight:900,fontSize:18,color:C.text }}>تبليغ عن {targetName}</div></div>
+            <div style={{ textAlign:"center",marginBottom:20 }}><div style={{ fontSize:40,marginBottom:8 }}>🚨</div><div style={{ fontWeight:900,fontSize:18,color:C.text }}>{tt("تبليغ عن")} {targetName}</div></div>
             <div style={{ display:"flex",flexDirection:"column",gap:8,marginBottom:16 }}>
               {REPORT_REASONS_PASSENGER.map((r,i)=>(
                 <div key={i} onClick={()=>setSelected(r)} style={{ padding:"12px 16px",borderRadius:12,border:`2px solid ${selected===r?C.red:C.border}`,background:selected===r?C.redLight:C.bg,cursor:"pointer",fontSize:14,color:selected===r?C.red:C.text,fontWeight:selected===r?700:500,display:"flex",alignItems:"center",gap:10 }}>
-                  <div style={{ width:18,height:18,borderRadius:"50%",border:`2px solid ${selected===r?C.red:C.textLight}`,background:selected===r?C.red:"transparent",flexShrink:0 }} />{r}
+                  <div style={{ width:18,height:18,borderRadius:"50%",border:`2px solid ${selected===r?C.red:C.textLight}`,background:selected===r?C.red:"transparent",flexShrink:0 }} />{dv(r)}
                 </div>
               ))}
             </div>
-            {selected==="أخرى"&&<textarea value={custom} onChange={e=>setCustom(e.target.value)} rows={3} style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"12px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",resize:"none",direction:"rtl",marginBottom:12 }} />}
+            {selected==="أخرى"&&<textarea value={custom} onChange={e=>setCustom(e.target.value)} rows={3} style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"12px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",resize:"none",direction:dir(),marginBottom:12 }} />}
             <div style={{ display:"flex",gap:10 }}>
-              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>إلغاء</button>
+              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>{tt("إلغاء")}</button>
               <button onClick={handleSubmit} disabled={!selected||saving} style={{ flex:2,background:selected?`linear-gradient(135deg,${C.red},#dc2626)`:C.border,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:selected?"pointer":"default" }}>
-                {saving?"جارٍ...":"🚨 إرسال التبليغ"}
+                {saving?tt("جارٍ..."):tt("🚨 إرسال التبليغ")}
               </button>
             </div>
           </>
@@ -151,102 +158,102 @@ function DriverPinChange({ uid, phone, currentPin, onClose }) {
 
   const [viaOld,setViaOld]=useState(false);
   const checkOldPin=()=>{
-    if(!oldPin){ setError("أدخل كلمة المرور الحالية"); return; }
+    if(!oldPin){ setError(tt("أدخل كلمة المرور الحالية")); return; }
     // يُتحقق من الكود القديم على الخادم عند الحفظ
     setError(""); setViaOld(true); setMode("newPin");
   };
 
   const sendOtp=async()=>{
     const digits=phoneInput.replace(/\D/g,"");
-    if(digits.length<9){ setError("أدخل رقم هاتف صحيح"); return; }
+    if(digits.length<9){ setError(tt("أدخل رقم هاتف صحيح")); return; }
     setLoading(true); setError("");
     try {
       const fullPhone=`+213${digits.replace(/^0/,"")}`;
-      if(fullPhone!==phone){ setError("هذا الرقم غير مطابق لرقم حسابك المسجّل"); setLoading(false); return; }
+      if(fullPhone!==phone){ setError(tt("هذا الرقم غير مطابق لرقم حسابك المسجّل")); setLoading(false); return; }
       const sendOtpTwilio=httpsCallable(cloudFunctions,"sendOtpTwilio");
       await sendOtpTwilio({ phone:fullPhone, channel:"sms" });
       setConfirmResult({ phone:fullPhone });
       setMode("forgotOtp");
-    } catch(e){ setError("تعذر إرسال الرمز، حاول مجدداً"); }
+    } catch(e){ setError(tt("تعذر إرسال الرمز، حاول مجدداً")); }
     setLoading(false);
   };
 
   const verifyOtp=async()=>{
-    if(otp.length<4){ setError("أدخل الرمز المرسل إليك"); return; }
+    if(otp.length<4){ setError(tt("أدخل الرمز المرسل إليك")); return; }
     setLoading(true); setError("");
     try {
       const verifyOtpTwilio=httpsCallable(cloudFunctions,"verifyOtpTwilio");
       const { data }=await verifyOtpTwilio({ phone:confirmResult.phone, code:otp });
-      if(data?.uid!==uid){ setError("تعذر التحقق من حسابك"); setLoading(false); return; }
+      if(data?.uid!==uid){ setError(tt("تعذر التحقق من حسابك")); setLoading(false); return; }
       setMode("newPin");
-    } catch(e){ setError("رمز خاطئ أو منتهي الصلاحية"); }
+    } catch(e){ setError(tt("رمز خاطئ أو منتهي الصلاحية")); }
     setLoading(false);
   };
 
   const savePin=async()=>{
-    if(newPin.length<4){ setError("كلمة المرور قصيرة (4 أحرف على الأقل)"); return; }
-    if(newPin!==newPinConfirm){ setError("الكودان غير متطابقان"); return; }
+    if(newPin.length<4){ setError(tt("كلمة المرور قصيرة (4 أحرف على الأقل)")); return; }
+    if(newPin!==newPinConfirm){ setError(tt("الكودان غير متطابقان")); return; }
     setLoading(true); setError("");
     try { await httpsCallable(cloudFunctions,"setPin")({ pin:newPin, ...(viaOld?{ oldPin }:{}) }); setDone(true); }
-    catch(e){ setError(/الحالية|غير صحيحة|قفل/.test(e?.message||"")?"كلمة المرور الحالية غير صحيحة":"تعذر الحفظ، حاول مجدداً"); }
+    catch(e){ setError(/الحالية|غير صحيحة|قفل|actuel|current|incorrect/i.test(e?.message||"")?tt("كلمة المرور الحالية غير صحيحة"):tt("تعذر الحفظ، حاول مجدداً")); }
     setLoading(false);
   };
 
   return (
     <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:2000,backdropFilter:"blur(4px)",padding:20 }}>
-      <div style={{ background:C.card,borderRadius:24,padding:28,width:"100%",maxWidth:380,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl",border:`1px solid ${C.border}` }}>
+      <div style={{ background:C.card,borderRadius:24,padding:28,width:"100%",maxWidth:380,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir(),border:`1px solid ${C.border}` }}>
         {done?(
           <div style={{ textAlign:"center" }}>
             <div style={{ fontSize:56,marginBottom:12 }}>✅</div>
-            <div style={{ fontWeight:900,fontSize:18,color:C.text,marginBottom:8 }}>تم تغيير كود حسابك بنجاح</div>
-            <button onClick={onClose} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"12px 32px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer" }}>موافق</button>
+            <div style={{ fontWeight:900,fontSize:18,color:C.text,marginBottom:8 }}>{tt("تم تغيير كود حسابك بنجاح")}</div>
+            <button onClick={onClose} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"12px 32px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer" }}>{tt("موافق")}</button>
           </div>
         ):(<>
-          <div style={{ textAlign:"center",marginBottom:20 }}><div style={{ fontSize:48,marginBottom:8 }}>🔐</div><div style={{ fontWeight:900,fontSize:18,color:C.text }}>تغيير كود حسابك</div></div>
+          <div style={{ textAlign:"center",marginBottom:20 }}><div style={{ fontSize:48,marginBottom:8 }}>🔐</div><div style={{ fontWeight:900,fontSize:18,color:C.text }}>{tt("تغيير كود حسابك")}</div></div>
 
           {mode==="choose"&&(
             <div style={{ display:"flex",flexDirection:"column",gap:10 }}>
-              <button onClick={()=>{setMode("knowOld");setError("");}} style={{ background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>أعرف كودي الحالي</button>
-              <button onClick={()=>{setMode("forgotPhone");setError("");}} style={{ background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:14,color:C.orange,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>نسيت الكود</button>
-              <button onClick={onClose} style={{ background:"none",border:"none",color:C.textMuted,fontFamily:"inherit",cursor:"pointer",fontSize:13,marginTop:6 }}>إلغاء</button>
+              <button onClick={()=>{setMode("knowOld");setError("");}} style={{ background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>{tt("أعرف كودي الحالي")}</button>
+              <button onClick={()=>{setMode("forgotPhone");setError("");}} style={{ background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:14,color:C.orange,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>{tt("نسيت الكود")}</button>
+              <button onClick={onClose} style={{ background:"none",border:"none",color:C.textMuted,fontFamily:"inherit",cursor:"pointer",fontSize:13,marginTop:6 }}>{tt("إلغاء")}</button>
             </div>
           )}
 
           {mode==="knowOld"&&(<>
-            <input value={oldPin} onChange={e=>setOldPin(e.target.value)} placeholder="كلمة المرور الحالية" type="password" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:12 }} />
+            <input value={oldPin} onChange={e=>setOldPin(e.target.value)} placeholder={tt("كلمة المرور الحالية")} type="password" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:12 }} />
             {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"10px 14px",fontSize:13,color:C.red,marginBottom:12 }}>{error}</div>}
             <div style={{ display:"flex",gap:10 }}>
-              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>إلغاء</button>
-              <button onClick={checkOldPin} style={{ flex:2,background:`linear-gradient(135deg,#1c1a1d,#5b3fe6)`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer" }}>متابعة</button>
+              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>{tt("إلغاء")}</button>
+              <button onClick={checkOldPin} style={{ flex:2,background:`linear-gradient(135deg,#1c1a1d,#5b3fe6)`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer" }}>{tt("متابعة")}</button>
             </div>
           </>)}
 
           {mode==="forgotPhone"&&(<>
-            <input value={phoneInput} onChange={e=>setPhoneInput(e.target.value)} placeholder="رقم هاتفك" type="tel" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:12 }} />
+            <input value={phoneInput} onChange={e=>setPhoneInput(e.target.value)} placeholder={tt("رقم هاتفك")} type="tel" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:12 }} />
             {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"10px 14px",fontSize:13,color:C.red,marginBottom:12 }}>{error}</div>}
             <div style={{ display:"flex",gap:10 }}>
-              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>إلغاء</button>
-              <button onClick={sendOtp} disabled={loading} style={{ flex:2,background:`linear-gradient(135deg,${C.orange},${C.orangeDark})`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",opacity:loading?0.7:1 }}>{loading?"جارٍ الإرسال...":"📩 إرسال الرمز"}</button>
+              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>{tt("إلغاء")}</button>
+              <button onClick={sendOtp} disabled={loading} style={{ flex:2,background:`linear-gradient(135deg,${C.orange},${C.orangeDark})`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",opacity:loading?0.7:1 }}>{loading?tt("جارٍ الإرسال..."):tt("📩 إرسال الرمز")}</button>
             </div>
           </>)}
 
           {mode==="forgotOtp"&&(<>
-            <div style={{ fontSize:13,color:C.textMuted,marginBottom:12,textAlign:"center" }}>أدخل الرمز المرسل إلى هاتفك</div>
+            <div style={{ fontSize:13,color:C.textMuted,marginBottom:12,textAlign:"center" }}>{tt("أدخل الرمز المرسل إلى هاتفك")}</div>
             <input value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} placeholder="000000" maxLength={6} style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:20,letterSpacing:6,color:C.text,outline:"none",direction:"ltr",textAlign:"center",marginBottom:12 }} />
             {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"10px 14px",fontSize:13,color:C.red,marginBottom:12 }}>{error}</div>}
             <div style={{ display:"flex",gap:10 }}>
-              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>إلغاء</button>
-              <button onClick={verifyOtp} disabled={loading} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",opacity:loading?0.7:1 }}>{loading?"جارٍ التحقق...":"✅ تحقق"}</button>
+              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>{tt("إلغاء")}</button>
+              <button onClick={verifyOtp} disabled={loading} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",opacity:loading?0.7:1 }}>{loading?tt("جارٍ التحقق..."):tt("✅ تحقق")}</button>
             </div>
           </>)}
 
           {mode==="newPin"&&(<>
-            <input value={newPin} onChange={e=>setNewPin(e.target.value)} placeholder="كلمة المرور الجديدة" type="password" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:10 }} />
-            <input value={newPinConfirm} onChange={e=>setNewPinConfirm(e.target.value)} placeholder="تأكيد كلمة المرور الجديدة" type="password" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:12 }} />
+            <input value={newPin} onChange={e=>setNewPin(e.target.value)} placeholder={tt("كلمة المرور الجديدة")} type="password" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:10 }} />
+            <input value={newPinConfirm} onChange={e=>setNewPinConfirm(e.target.value)} placeholder={tt("تأكيد كلمة المرور الجديدة")} type="password" style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"ltr",textAlign:"left",marginBottom:12 }} />
             {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"10px 14px",fontSize:13,color:C.red,marginBottom:12 }}>{error}</div>}
             <div style={{ display:"flex",gap:10 }}>
-              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>إلغاء</button>
-              <button onClick={savePin} disabled={loading} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",opacity:loading?0.7:1 }}>{loading?"جارٍ الحفظ...":"💾 حفظ"}</button>
+              <button onClick={onClose} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>{tt("إلغاء")}</button>
+              <button onClick={savePin} disabled={loading} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",opacity:loading?0.7:1 }}>{loading?tt("جارٍ الحفظ..."):tt("💾 حفظ")}</button>
             </div>
           </>)}
         </>)}
@@ -273,14 +280,14 @@ function ChatBox({ bookingId, userId, userName, otherName, onClose }) {
     try { await addDoc(collection(db,"chats",bookingId,"messages"),{text:msg,senderId:userId,senderName:userName,createdAt:serverTimestamp()}); } catch(e){}
   };
   return (
-    <div style={{ position:"fixed",inset:0,background:C.bg,zIndex:1500,display:"flex",flexDirection:"column",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl" }}>
+    <div style={{ position:"fixed",inset:0,background:C.bg,zIndex:1500,display:"flex",flexDirection:"column",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir() }}>
       <div style={{ background:C.card,padding:"48px 20px 16px",display:"flex",alignItems:"center",gap:12,borderBottom:`1px solid ${C.border}` }}>
         <button onClick={onClose} style={{ width:36,height:36,borderRadius:10,background:`${C.blue}22`,border:"none",color:C.blue,cursor:"pointer",fontSize:16 }}>←</button>
-        <div style={{ flex:1 }}><div style={{ fontWeight:800,fontSize:16,color:C.text }}>💬 المحادثة</div><div style={{ fontSize:12,color:C.textMuted }}>{otherName}</div></div>
+        <div style={{ flex:1 }}><div style={{ fontWeight:800,fontSize:16,color:C.text }}>{tt("💬 المحادثة")}</div><div style={{ fontSize:12,color:C.textMuted }}>{otherName}</div></div>
         <div style={{ width:10,height:10,borderRadius:"50%",background:C.green,animation:"pulse 2s infinite" }} />
       </div>
       <div style={{ flex:1,overflowY:"auto",padding:"16px 20px",display:"flex",flexDirection:"column",gap:10 }}>
-        {messages.length===0&&<div style={{ textAlign:"center",padding:"40px 0",color:C.textMuted,fontSize:13 }}>ابدأ المحادثة مع {otherName}</div>}
+        {messages.length===0&&<div style={{ textAlign:"center",padding:"40px 0",color:C.textMuted,fontSize:13 }}>{tt("ابدأ المحادثة مع")} {otherName}</div>}
         {messages.map(m=>{
           const isMe=m.senderId===userId;
           return (
@@ -288,7 +295,7 @@ function ChatBox({ bookingId, userId, userName, otherName, onClose }) {
               <div style={{ maxWidth:"75%",background:isMe?`linear-gradient(135deg,${C.green},${C.greenDark})`:C.card,borderRadius:isMe?"18px 18px 4px 18px":"18px 18px 18px 4px",padding:"10px 14px",border:isMe?"none":`1px solid ${C.border}` }}>
                 <div style={{ fontSize:14,color:isMe?"#fff":C.text }}>{m.text}</div>
                 <div style={{ fontSize:10,color:isMe?"#ffffff88":C.textLight,marginTop:4,textAlign:"left" }}>
-                  {m.createdAt?.toDate?.()?.toLocaleTimeString("ar",{hour:"2-digit",minute:"2-digit"})||""}
+                  {m.createdAt?.toDate?.()?.toLocaleTimeString(dl(),{hour:"2-digit",minute:"2-digit"})||""}
                 </div>
               </div>
             </div>
@@ -297,8 +304,8 @@ function ChatBox({ bookingId, userId, userName, otherName, onClose }) {
         <div ref={bottomRef} />
       </div>
       <div style={{ background:C.card,padding:"12px 16px",borderTop:`1px solid ${C.border}`,display:"flex",gap:10,alignItems:"center" }}>
-        <input value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendMsg()} placeholder="اكتب رسالة..."
-          style={{ flex:1,minWidth:0,background:C.bg,border:`1px solid ${C.border}`,borderRadius:24,padding:"12px 18px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:"rtl" }} />
+        <input value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendMsg()} placeholder={tt("اكتب رسالة...")}
+          style={{ flex:1,minWidth:0,background:C.bg,border:`1px solid ${C.border}`,borderRadius:24,padding:"12px 18px",fontFamily:"inherit",fontSize:14,color:C.text,outline:"none",direction:dir() }} />
         <button onClick={sendMsg} disabled={!text.trim()} style={{ width:46,height:46,borderRadius:"50%",background:text.trim()?`linear-gradient(135deg,${C.green},${C.greenDark})`:C.border,border:"none",cursor:text.trim()?"pointer":"default",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0 }}>➤</button>
       </div>
       <style>{`@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}`}</style>
@@ -315,9 +322,9 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
   const receiptRef = useRef(null);
 
   const plans = [
-    { id:"daily", label:"العرض اليومي", price:100, duration:1, icon:"🌙", color:C.blue, desc:"24 ساعة كاملة" },
-    { id:"weekly", label:"العرض الأسبوعي", price:600, duration:7, icon:"📅", color:C.green, desc:"7 أيام · وفر 100 دج", badge:"الأكثر طلباً" },
-    { id:"monthly", label:"العرض الشهري", price:2200, duration:30, icon:"📆", color:C.gold, desc:"30 يوماً · وفر 800 دج", badge:"الأوفر" },
+    { id:"daily", label:tt("العرض اليومي"), price:100, duration:1, icon:"🌙", color:C.blue, desc:tt("24 ساعة كاملة") },
+    { id:"weekly", label:tt("العرض الأسبوعي"), price:600, duration:7, icon:"📅", color:C.green, desc:tt("7 أيام · وفر 100 دج"), badge:tt("الأكثر طلباً") },
+    { id:"monthly", label:tt("العرض الشهري"), price:2200, duration:30, icon:"📆", color:C.gold, desc:tt("30 يوماً · وفر 800 دج"), badge:tt("الأوفر") },
   ];
 
   const currentPlan = driverData?.subscription;
@@ -327,9 +334,7 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
   const handleReceiptUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => setReceipt(ev.target.result);
-    reader.readAsDataURL(file);
+    try { setReceipt(await compressToBase64(file,1000)); } catch(err) {}
   };
 
   const credit = Math.min(driverData?.compensationCredit || 0, selected?.price || 0);
@@ -357,45 +362,47 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
 
   // إذا الاشتراكات معطّلة
   if (!subscriptionEnabled) return (
-    <div style={{ minHeight:"100vh", background:C.bg, fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif", direction:"rtl" }}>
+    <div style={{ minHeight:"100vh", background:C.bg, fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif", direction:dir() }}>
       <div style={{ display:"flex", alignItems:"center", padding:"48px 20px 16px", gap:12 }}>
         <button onClick={onBack} style={{ width:40,height:40,borderRadius:12,background:C.card,border:`1px solid ${C.border}`,cursor:"pointer",fontSize:18,display:"flex",alignItems:"center",justifyContent:"center",color:C.text }}>←</button>
-        <div style={{ fontWeight:800, fontSize:18, color:C.text }}>💳 الاشتراكات</div>
+        <div style={{ fontWeight:800, fontSize:18, color:C.text }}>{tt("💳 الاشتراكات")}</div>
       </div>
       <div style={{ margin:"40px 20px", background:C.card, borderRadius:24, padding:40, border:`1px solid ${C.border}`, textAlign:"center" }}>
         <div style={{ fontSize:72, marginBottom:20 }}>🎁</div>
-        <div style={{ fontWeight:900, fontSize:22, color:C.green, marginBottom:12 }}>التطبيق مجاني حالياً!</div>
+        <div style={{ fontWeight:900, fontSize:22, color:C.green, marginBottom:12 }}>{tt("التطبيق مجاني حالياً!")}</div>
         <div style={{ fontSize:14, color:C.textMuted, lineHeight:1.8, marginBottom:20 }}>
-          استمتع بجميع مميزات AL-BURAQ مجاناً خلال فترة الإطلاق.<br/>
-          سيتم إشعارك عند تفعيل نظام الاشتراكات.
+          
+          {tt("استمتع بجميع مميزات AL-BURAQ مجاناً خلال فترة الإطلاق.")}<br/>
+          
+          {tt("سيتم إشعارك عند تفعيل نظام الاشتراكات.")}
         </div>
         <div style={{ background:C.goldLight, borderRadius:16, padding:"16px 20px", border:`1px solid ${C.gold}44` }}>
-          <div style={{ fontSize:13, color:C.gold, fontWeight:700 }}>⭐ أنت من المستخدمين الأوائل</div>
-          <div style={{ fontSize:12, color:C.textMuted, marginTop:4 }}>ستحصل على مزايا خاصة عند تفعيل الاشتراكات</div>
+          <div style={{ fontSize:13, color:C.gold, fontWeight:700 }}>{tt("⭐ أنت من المستخدمين الأوائل")}</div>
+          <div style={{ fontSize:12, color:C.textMuted, marginTop:4 }}>{tt("ستحصل على مزايا خاصة عند تفعيل الاشتراكات")}</div>
         </div>
       </div>
     </div>
   );
 
   return (
-    <div style={{ minHeight:"100vh", background:C.bg, fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif", direction:"rtl", paddingBottom:40 }}>
+    <div style={{ minHeight:"100vh", background:C.bg, fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif", direction:dir(), paddingBottom:40 }}>
       <div style={{ display:"flex", alignItems:"center", padding:"48px 20px 16px", gap:12 }}>
         <button onClick={onBack} style={{ width:40,height:40,borderRadius:12,background:C.card,border:`1px solid ${C.border}`,cursor:"pointer",fontSize:18,display:"flex",alignItems:"center",justifyContent:"center",color:C.text }}>←</button>
-        <div style={{ fontWeight:800, fontSize:18, color:C.text }}>💳 الاشتراكات</div>
+        <div style={{ fontWeight:800, fontSize:18, color:C.text }}>{tt("💳 الاشتراكات")}</div>
       </div>
 
       {/* الاشتراك الحالي */}
       {isActive && (
         <div style={{ margin:"0 20px 16px", background:`linear-gradient(135deg,${C.green},${C.greenDark})`, borderRadius:20, padding:20, color:"#fff" }}>
-          <div style={{ fontSize:13, opacity:0.8, marginBottom:4 }}>اشتراكك النشط</div>
+          <div style={{ fontSize:13, opacity:0.8, marginBottom:4 }}>{tt("اشتراكك النشط")}</div>
           <div style={{ fontSize:20, fontWeight:900, marginBottom:4 }}>{currentPlan.planLabel}</div>
-          <div style={{ fontSize:13, opacity:0.8 }}>⏳ يتبقى {daysLeft} يوم</div>
+          <div style={{ fontSize:13, opacity:0.8 }}>{tt("⏳ يتبقى")} {daysLeft}  {tt("يوم")}</div>
         </div>
       )}
 
       {step === "choose" && (<>
         <div style={{ padding:"0 20px", marginBottom:16 }}>
-          <div style={{ fontWeight:700, fontSize:14, color:C.text, marginBottom:12 }}>اختر عرضك</div>
+          <div style={{ fontWeight:700, fontSize:14, color:C.text, marginBottom:12 }}>{tt("اختر عرضك")}</div>
           {plans.map(plan=>(
             <div key={plan.id} onClick={()=>setSelected(plan)}
               style={{ background:C.card, borderRadius:20, padding:20, marginBottom:10, border:`2px solid ${selected?.id===plan.id?plan.color:C.border}`, cursor:"pointer", position:"relative", overflow:"hidden", transition:"all 0.2s" }}>
@@ -409,8 +416,8 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
                   </div>
                 </div>
                 <div style={{ textAlign:"left" }}>
-                  <div style={{ fontWeight:900, fontSize:22, color:plan.color }}>{plan.price} دج</div>
-                  <div style={{ fontSize:11, color:C.textMuted }}>{plan.duration} يوم</div>
+                  <div style={{ fontWeight:900, fontSize:22, color:plan.color }}>{plan.price}  {tt("دج")}</div>
+                  <div style={{ fontSize:11, color:C.textMuted }}>{plan.duration}  {tt("يوم")}</div>
                 </div>
               </div>
               {selected?.id===plan.id && <div style={{ position:"absolute", top:0, left:0, right:0, height:3, background:plan.color, borderRadius:"20px 20px 0 0" }} />}
@@ -420,15 +427,15 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
 
         {/* معلومات الدفع */}
         <div style={{ margin:"0 20px 16px", background:C.card, borderRadius:20, padding:20, border:`1px solid ${C.border}` }}>
-          <div style={{ fontWeight:700, fontSize:14, color:C.text, marginBottom:12 }}>💳 طريقة الدفع</div>
+          <div style={{ fontWeight:700, fontSize:14, color:C.text, marginBottom:12 }}>{tt("💳 طريقة الدفع")}</div>
           <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
             <div style={{ background:`${C.blue}15`, borderRadius:14, padding:"14px 16px", border:`1px solid ${C.blue}33` }}>
-              <div style={{ fontWeight:700, color:C.blue, fontSize:13, marginBottom:4 }}>🏦 تحويل CCP / Baridimob</div>
-              <div style={{ fontSize:13, color:C.text, fontWeight:700 }}>رقم الحساب: <span style={{ direction:"ltr", display:"inline-block" }}>00799999999 — كلي 99</span></div>
-              <div style={{ fontSize:12, color:C.textMuted, marginTop:4 }}>الاسم: AL-BURAQ TAXI DZ</div>
+              <div style={{ fontWeight:700, color:C.blue, fontSize:13, marginBottom:4 }}>{tt("🏦 تحويل CCP / Baridimob")}</div>
+              <div style={{ fontSize:13, color:C.text, fontWeight:700 }}>{tt("رقم الحساب:")} <span style={{ direction:"ltr", display:"inline-block" }}>{tt("00799999999 — كلي 99")}</span></div>
+              <div style={{ fontSize:12, color:C.textMuted, marginTop:4 }}>{tt("الاسم: AL-BURAQ TAXI DZ")}</div>
             </div>
             <div style={{ background:`${C.green}15`, borderRadius:14, padding:"12px 16px", border:`1px solid ${C.green}33` }}>
-              <div style={{ fontSize:12, color:C.green, fontWeight:700 }}>📌 بعد التحويل أرسل إيصال الدفع للتفعيل</div>
+              <div style={{ fontSize:12, color:C.green, fontWeight:700 }}>{tt("📌 بعد التحويل أرسل إيصال الدفع للتفعيل")}</div>
             </div>
           </div>
         </div>
@@ -436,7 +443,7 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
         <div style={{ padding:"0 20px" }}>
           <button onClick={()=>selected&&setStep("confirm")} disabled={!selected}
             style={{ width:"100%", background:selected?`linear-gradient(135deg,${selected.color},${selected.color}cc)`:C.border, border:"none", borderRadius:16, padding:16, color:"#fff", fontFamily:"inherit", fontWeight:800, fontSize:16, cursor:selected?"pointer":"default" }}>
-            {selected?`اشترك في ${selected.label} — ${selected.price} دج`:"اختر عرضاً أولاً"}
+            {selected?tt("اشترك في {0} — {1} دج", selected.label, selected.price):tt("اختر عرضاً أولاً")}
           </button>
         </div>
       </>)}
@@ -444,55 +451,55 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
       {step === "confirm" && selected && (
         <div style={{ padding:"0 20px" }}>
           <div style={{ background:C.card, borderRadius:20, padding:20, border:`1px solid ${C.border}`, marginBottom:16 }}>
-            <div style={{ fontWeight:800, fontSize:16, color:C.text, marginBottom:16 }}>تأكيد الاشتراك</div>
+            <div style={{ fontWeight:800, fontSize:16, color:C.text, marginBottom:16 }}>{tt("تأكيد الاشتراك")}</div>
             <div style={{ display:"flex", justifyContent:"space-between", padding:"10px 0", borderBottom:`1px solid ${C.border}` }}>
-              <span style={{ color:C.textMuted }}>العرض</span>
+              <span style={{ color:C.textMuted }}>{tt("العرض")}</span>
               <span style={{ color:C.text, fontWeight:700 }}>{selected.label}</span>
             </div>
             <div style={{ display:"flex", justifyContent:"space-between", padding:"10px 0", borderBottom:`1px solid ${C.border}` }}>
-              <span style={{ color:C.textMuted }}>المبلغ</span>
-              <span style={{ color:selected.color, fontWeight:900, fontSize:18 }}>{selected.price} دج</span>
+              <span style={{ color:C.textMuted }}>{tt("المبلغ")}</span>
+              <span style={{ color:selected.color, fontWeight:900, fontSize:18 }}>{selected.price}  {tt("دج")}</span>
             </div>
             {credit>0&&<>
               <div style={{ display:"flex", justifyContent:"space-between", padding:"10px 0", borderBottom:`1px solid ${C.border}` }}>
-                <span style={{ color:"#ffd24d" }}>🎁 رصيد التعويض</span>
-                <span style={{ color:"#ffd24d", fontWeight:900 }}>-{credit} دج</span>
+                <span style={{ color:"#ffd24d" }}>{tt("🎁 رصيد التعويض")}</span>
+                <span style={{ color:"#ffd24d", fontWeight:900 }}>-{credit}  {tt("دج")}</span>
               </div>
               <div style={{ display:"flex", justifyContent:"space-between", padding:"10px 0", borderBottom:`1px solid ${C.border}` }}>
-                <span style={{ color:C.text, fontWeight:700 }}>المطلوب دفعه</span>
-                <span style={{ color:C.text, fontWeight:900, fontSize:18 }}>{selected.price-credit} دج</span>
+                <span style={{ color:C.text, fontWeight:700 }}>{tt("المطلوب دفعه")}</span>
+                <span style={{ color:C.text, fontWeight:900, fontSize:18 }}>{selected.price-credit}  {tt("دج")}</span>
               </div>
             </>}
             <div style={{ display:"flex", justifyContent:"space-between", padding:"10px 0" }}>
-              <span style={{ color:C.textMuted }}>المدة</span>
-              <span style={{ color:C.text, fontWeight:700 }}>{selected.duration} يوم</span>
+              <span style={{ color:C.textMuted }}>{tt("المدة")}</span>
+              <span style={{ color:C.text, fontWeight:700 }}>{selected.duration}  {tt("يوم")}</span>
             </div>
           </div>
 
           {/* رفع الإيصال */}
           <div style={{ background:C.card, borderRadius:20, padding:20, border:`1px solid ${C.border}`, marginBottom:16 }}>
-            <div style={{ fontWeight:700, fontSize:14, color:C.text, marginBottom:12 }}>📸 إيصال الدفع</div>
+            <div style={{ fontWeight:700, fontSize:14, color:C.text, marginBottom:12 }}>{tt("📸 إيصال الدفع")}</div>
             <input type="file" accept="image/*" ref={receiptRef} onChange={handleReceiptUpload} style={{ display:"none" }} />
             {receipt ? (
               <div style={{ position:"relative", borderRadius:12, overflow:"hidden", border:`2px solid ${C.green}` }}>
-                <img src={receipt} alt="إيصال" style={{ width:"100%", maxHeight:200, objectFit:"cover", display:"block" }} />
-                <div style={{ position:"absolute", top:8, right:8, background:C.green, borderRadius:20, padding:"3px 10px", fontSize:11, color:"#fff", fontWeight:700 }}>✅ تم الرفع</div>
-                <button onClick={()=>receiptRef.current?.click()} style={{ position:"absolute", bottom:8, left:8, background:C.card, border:"none", borderRadius:8, padding:"6px 12px", color:C.text, fontFamily:"inherit", cursor:"pointer", fontSize:12, fontWeight:700 }}>🔄 تغيير</button>
+                <img src={receipt} alt={tt("إيصال")} style={{ width:"100%", maxHeight:200, objectFit:"cover", display:"block" }} />
+                <div style={{ position:"absolute", top:8, right:8, background:C.green, borderRadius:20, padding:"3px 10px", fontSize:11, color:"#fff", fontWeight:700 }}>{tt("✅ تم الرفع")}</div>
+                <button onClick={()=>receiptRef.current?.click()} style={{ position:"absolute", bottom:8, left:8, background:C.card, border:"none", borderRadius:8, padding:"6px 12px", color:C.text, fontFamily:"inherit", cursor:"pointer", fontSize:12, fontWeight:700 }}>{tt("🔄 تغيير")}</button>
               </div>
             ) : (
               <div onClick={()=>receiptRef.current?.click()} style={{ height:140, borderRadius:12, border:`2px dashed ${C.border}`, background:C.bg, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:8, cursor:"pointer" }}>
                 <span style={{ fontSize:36 }}>📷</span>
-                <span style={{ fontSize:13, color:C.textMuted, fontWeight:600 }}>اضغط لرفع صورة الإيصال</span>
+                <span style={{ fontSize:13, color:C.textMuted, fontWeight:600 }}>{tt("اضغط لرفع صورة الإيصال")}</span>
                 <span style={{ fontSize:11, color:C.textLight }}>JPG, PNG</span>
               </div>
             )}
           </div>
 
           <div style={{ display:"flex", gap:10 }}>
-            <button onClick={()=>setStep("choose")} style={{ flex:1, background:C.border, border:"none", borderRadius:14, padding:14, color:C.text, fontFamily:"inherit", fontWeight:600, cursor:"pointer" }}>← رجوع</button>
+            <button onClick={()=>setStep("choose")} style={{ flex:1, background:C.border, border:"none", borderRadius:14, padding:14, color:C.text, fontFamily:"inherit", fontWeight:600, cursor:"pointer" }}>{tt("← رجوع")}</button>
             <button onClick={submitRequest} disabled={!receipt||saving}
               style={{ flex:2, background:receipt?`linear-gradient(135deg,${selected.color},${selected.color}cc)`:C.border, border:"none", borderRadius:14, padding:14, color:"#fff", fontFamily:"inherit", fontWeight:800, cursor:receipt?"pointer":"default", fontSize:15 }}>
-              {saving?"جارٍ الإرسال...":"✅ إرسال طلب الاشتراك"}
+              {saving?tt("جارٍ الإرسال..."):tt("✅ إرسال طلب الاشتراك")}
             </button>
           </div>
         </div>
@@ -501,12 +508,13 @@ function SubscriptionScreen({ uid, driverData, subscriptionEnabled, onBack }) {
       {step === "pending" && (
         <div style={{ margin:"40px 20px", background:C.card, borderRadius:24, padding:40, border:`1px solid ${C.border}`, textAlign:"center" }}>
           <div style={{ fontSize:64, marginBottom:16 }}>⏳</div>
-          <div style={{ fontWeight:900, fontSize:20, color:C.text, marginBottom:12 }}>طلبك قيد المراجعة</div>
+          <div style={{ fontWeight:900, fontSize:20, color:C.text, marginBottom:12 }}>{tt("طلبك قيد المراجعة")}</div>
           <div style={{ fontSize:13, color:C.textMuted, lineHeight:1.8, marginBottom:20 }}>
-            سيتم مراجعة إيصال الدفع وتفعيل اشتراكك خلال<br/>
-            <span style={{ color:C.orange, fontWeight:700 }}>24 ساعة كحد أقصى</span>
+            
+            {tt("سيتم مراجعة إيصال الدفع وتفعيل اشتراكك خلال")}<br/>
+            <span style={{ color:C.orange, fontWeight:700 }}>{tt("24 ساعة كحد أقصى")}</span>
           </div>
-          <button onClick={onBack} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`, border:"none", borderRadius:14, padding:"12px 32px", color:"#fff", fontFamily:"inherit", fontWeight:800, cursor:"pointer" }}>🏠 العودة للرئيسية</button>
+          <button onClick={onBack} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`, border:"none", borderRadius:14, padding:"12px 32px", color:"#fff", fontFamily:"inherit", fontWeight:800, cursor:"pointer" }}>{tt("🏠 العودة للرئيسية")}</button>
         </div>
       )}
     </div>
@@ -542,15 +550,15 @@ function EarningsScreen({ uid, driverData, onBack }) {
   const totalKm=filtered.reduce((s,r)=>s+(r.distanceKm||0),0);
 
   return (
-    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl" }}>
+    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir() }}>
       <div style={{ display:"flex",alignItems:"center",padding:"48px 20px 16px",gap:12 }}>
         <button onClick={onBack} style={{ width:40,height:40,borderRadius:12,background:C.card,border:`1px solid ${C.border}`,cursor:"pointer",fontSize:18,display:"flex",alignItems:"center",justifyContent:"center",color:C.text }}>←</button>
-        <div style={{ fontWeight:800,fontSize:18,color:C.text }}>📊 الإيرادات والرحلات</div>
+        <div style={{ fontWeight:800,fontSize:18,color:C.text }}>{tt("📊 الإيرادات والرحلات")}</div>
       </div>
 
       {/* Period selector */}
       <div style={{ display:"flex",gap:8,padding:"0 20px",marginBottom:16 }}>
-        {[{id:"today",label:"اليوم"},{id:"week",label:"الأسبوع"},{id:"month",label:"الشهر"},{id:"all",label:"الكل"}].map(p=>(
+        {[{id:"today",label:tt("اليوم")},{id:"week",label:tt("الأسبوع")},{id:"month",label:tt("الشهر")},{id:"all",label:tt("الكل")}].map(p=>(
           <button key={p.id} onClick={()=>setPeriod(p.id)} style={{ flex:1,padding:"8px",borderRadius:12,border:`1px solid ${period===p.id?C.green:C.border}`,background:period===p.id?C.greenLight:C.card,color:period===p.id?C.green:C.textMuted,fontFamily:"inherit",cursor:"pointer",fontSize:12,fontWeight:period===p.id?700:500 }}>
             {p.label}
           </button>
@@ -560,37 +568,37 @@ function EarningsScreen({ uid, driverData, onBack }) {
       {/* Stats */}
       <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,padding:"0 20px",marginBottom:16 }}>
         <div style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,borderRadius:20,padding:20,textAlign:"center" }}>
-          <div style={{ fontSize:28,fontWeight:900,color:"#fff" }}>{totalEarnings.toLocaleString()} دج</div>
-          <div style={{ fontSize:12,color:"#ffffff88",marginTop:4 }}>إجمالي الإيرادات</div>
+          <div style={{ fontSize:28,fontWeight:900,color:"#fff" }}>{totalEarnings.toLocaleString()}  {tt("دج")}</div>
+          <div style={{ fontSize:12,color:"#ffffff88",marginTop:4 }}>{tt("إجمالي الإيرادات")}</div>
         </div>
         <div style={{ background:`linear-gradient(135deg,${C.blue},#5b3fe6)`,borderRadius:20,padding:20,textAlign:"center" }}>
           <div style={{ fontSize:28,fontWeight:900,color:"#fff" }}>{filtered.length}</div>
-          <div style={{ fontSize:12,color:"#ffffff88",marginTop:4 }}>عدد الرحلات</div>
+          <div style={{ fontSize:12,color:"#ffffff88",marginTop:4 }}>{tt("عدد الرحلات")}</div>
         </div>
         <div style={{ background:C.card,borderRadius:20,padding:16,border:`1px solid ${C.border}`,textAlign:"center" }}>
-          <div style={{ fontSize:20,fontWeight:900,color:C.orange }}>{totalKm.toFixed(1)} كم</div>
-          <div style={{ fontSize:11,color:C.textMuted,marginTop:4 }}>المسافة الكلية</div>
+          <div style={{ fontSize:20,fontWeight:900,color:C.orange }}>{totalKm.toFixed(1)}  {tt("كم")}</div>
+          <div style={{ fontSize:11,color:C.textMuted,marginTop:4 }}>{tt("المسافة الكلية")}</div>
         </div>
         <div style={{ background:C.card,borderRadius:20,padding:16,border:`1px solid ${C.border}`,textAlign:"center" }}>
-          <div style={{ fontSize:20,fontWeight:900,color:C.yellow }}>⭐ {driverData?.rating||"جديد"}</div>
-          <div style={{ fontSize:11,color:C.textMuted,marginTop:4 }}>متوسط التقييم</div>
+          <div style={{ fontSize:20,fontWeight:900,color:C.yellow }}>⭐ {driverData?.rating||tt("جديد")}</div>
+          <div style={{ fontSize:11,color:C.textMuted,marginTop:4 }}>{tt("متوسط التقييم")}</div>
         </div>
       </div>
 
       {/* Rides list */}
       <div style={{ padding:"0 20px 30px" }}>
-        <div style={{ fontWeight:800,fontSize:14,color:C.text,marginBottom:12 }}>آخر الرحلات</div>
-        {filtered.length===0&&<div style={{ textAlign:"center",padding:"30px 0",color:C.textMuted }}>لا توجد رحلات في هذه الفترة</div>}
+        <div style={{ fontWeight:800,fontSize:14,color:C.text,marginBottom:12 }}>{tt("آخر الرحلات")}</div>
+        {filtered.length===0&&<div style={{ textAlign:"center",padding:"30px 0",color:C.textMuted }}>{tt("لا توجد رحلات في هذه الفترة")}</div>}
         {filtered.map(r=>(
           <div key={r.id} style={{ background:C.card,borderRadius:16,padding:14,marginBottom:10,border:`1px solid ${C.border}` }}>
             <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8 }}>
-              <div style={{ fontSize:12,color:C.textMuted }}>{r.createdAt?.toDate?.()?.toLocaleDateString("ar-DZ")||"—"}</div>
-              <div style={{ fontWeight:900,fontSize:16,color:C.green }}>{r.price} دج</div>
+              <div style={{ fontSize:12,color:C.textMuted }}>{r.createdAt?.toDate?.()?.toLocaleDateString(loc())||"—"}</div>
+              <div style={{ fontWeight:900,fontSize:16,color:C.green }}>{r.price}  {tt("دج")}</div>
             </div>
             <div style={{ fontSize:13,color:C.text,marginBottom:2 }}>📍 {r.originText?.substring(0,30)||"—"}</div>
             <div style={{ fontSize:13,color:C.text,marginBottom:8 }}>🏁 {r.destText?.substring(0,30)||"—"}</div>
             <div style={{ display:"flex",gap:8 }}>
-              <div style={{ background:`${C.blue}22`,borderRadius:10,padding:"4px 10px",fontSize:12,color:C.blue }}>{r.distanceKm?.toFixed(1)} كم</div>
+              <div style={{ background:`${C.blue}22`,borderRadius:10,padding:"4px 10px",fontSize:12,color:C.blue }}>{r.distanceKm?.toFixed(1)}  {tt("كم")}</div>
               {r.passengerRating&&<div style={{ background:C.yellowLight,borderRadius:10,padding:"4px 10px",fontSize:12,color:C.yellow }}>⭐ {r.passengerRating}</div>}
             </div>
           </div>
@@ -606,9 +614,9 @@ function SelectField({ label, value, onChange, options, placeholder, required=tr
     <div style={{ marginBottom:14 }}>
       <div style={{ fontSize:13,color:C.textMuted,marginBottom:6,fontWeight:600 }}>{label} {required&&"*"}</div>
       <div style={{ position:"relative" }}>
-        <select value={value} onChange={e=>onChange(e.target.value)} style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"13px 16px",fontFamily:"inherit",fontSize:14,color:value?C.text:C.textLight,outline:"none",cursor:"pointer",appearance:"none",direction:"rtl" }}>
+        <select value={value} onChange={e=>onChange(e.target.value)} style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"13px 16px",fontFamily:"inherit",fontSize:14,color:value?C.text:C.textLight,outline:"none",cursor:"pointer",appearance:"none",direction:dir() }}>
           <option value="" disabled>{placeholder}</option>
-          {options.map(o=><option key={o} value={o}>{o}</option>)}
+          {options.map(o=><option key={o} value={o}>{dv(o)}</option>)}
         </select>
         <div style={{ position:"absolute",left:14,top:"50%",transform:"translateY(-50%)",color:C.textMuted,pointerEvents:"none" }}>▼</div>
       </div>
@@ -625,9 +633,9 @@ function InputField({ label, value, onChange, placeholder, type="text", dir="rtl
   );
 }
 
-const compressToBase64=(file,maxWidth=800)=>new Promise((resolve,reject)=>{
+const compressToBase64=(file,maxWidth=720)=>new Promise((resolve,reject)=>{
   const reader=new FileReader();
-  reader.onload=ev=>{ const img=new Image(); img.onload=()=>{ const canvas=document.createElement("canvas"); let{width,height}=img; if(width>maxWidth){height=(height*maxWidth)/width;width=maxWidth;} canvas.width=width;canvas.height=height;canvas.getContext("2d").drawImage(img,0,0,width,height); resolve(canvas.toDataURL("image/jpeg",0.7)); }; img.onerror=reject; img.src=ev.target.result; };
+  reader.onload=ev=>{ const img=new Image(); img.onload=()=>{ const canvas=document.createElement("canvas"); let{width,height}=img; if(width>maxWidth){height=(height*maxWidth)/width;width=maxWidth;} canvas.width=width;canvas.height=height;canvas.getContext("2d").drawImage(img,0,0,width,height); resolve(canvas.toDataURL("image/jpeg",0.6)); }; img.onerror=reject; img.src=ev.target.result; };
   reader.onerror=reject; reader.readAsDataURL(file);
 });
 
@@ -637,20 +645,20 @@ function PhotoUpload({ label, preview, onSelect, required=true }) {
     <div style={{ marginBottom:16 }}>
       <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8 }}>
         <div style={{ fontSize:13,color:C.textMuted,fontWeight:600 }}>{label}</div>
-        <div style={{ fontSize:11,color:required?C.orange:C.textLight,fontWeight:600 }}>{required?"إلزامي":"اختياري"}</div>
+        <div style={{ fontSize:11,color:required?C.orange:C.textLight,fontWeight:600 }}>{required?tt("إلزامي"):tt("اختياري")}</div>
       </div>
       <input type="file" accept="image/*" ref={inputRef} onChange={onSelect} style={{ display:"none" }} />
       {preview?(
         <div style={{ position:"relative",borderRadius:12,overflow:"hidden",border:`2px solid ${C.green}` }}>
           <img src={preview} alt={label} style={{ width:"100%",height:160,objectFit:"cover",display:"block" }} />
-          <button onClick={()=>inputRef.current?.click()} style={{ position:"absolute",bottom:8,left:8,background:C.card,border:"none",borderRadius:8,padding:"6px 12px",color:C.text,fontFamily:"inherit",cursor:"pointer",fontSize:12,fontWeight:700 }}>🔄 تغيير</button>
+          <button onClick={()=>inputRef.current?.click()} style={{ position:"absolute",bottom:8,left:8,background:C.card,border:"none",borderRadius:8,padding:"6px 12px",color:C.text,fontFamily:"inherit",cursor:"pointer",fontSize:12,fontWeight:700 }}>{tt("🔄 تغيير")}</button>
           <div style={{ position:"absolute",top:8,right:8,background:C.green,borderRadius:20,padding:"3px 10px",fontSize:11,color:"#fff",fontWeight:700 }}>✅</div>
         </div>
       ):(
         <div onClick={()=>inputRef.current?.click()} style={{ height:130,borderRadius:12,border:`2px dashed ${C.border}`,background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:8,cursor:"pointer" }}>
           <span style={{ fontSize:32 }}>📷</span>
-          <span style={{ fontSize:13,color:C.textMuted,fontWeight:600 }}>اضغط لرفع الصورة</span>
-          <span style={{ fontSize:11,color:C.textLight }}>JPG, PNG — أقصى 5MB</span>
+          <span style={{ fontSize:13,color:C.textMuted,fontWeight:600 }}>{tt("اضغط لرفع الصورة")}</span>
+          <span style={{ fontSize:11,color:C.textLight }}>{tt("JPG, PNG — أقصى 5MB")}</span>
         </div>
       )}
     </div>
@@ -658,7 +666,7 @@ function PhotoUpload({ label, preview, onSelect, required=true }) {
 }
 
 // ===== VERIFICATION FORM =====
-function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate=false }) {
+function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate=false, onSwitchRole }) {
   const [step,setStep]=useState(isUpdate?1:0);
   const [saving,setSaving]=useState(false);
   const [error,setError]=useState("");
@@ -684,18 +692,23 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
   const [carSideB64,setCarSideB64]=useState(null);
   const [grayCardB64,setGrayCardB64]=useState(null);
   const [licenseB64,setLicenseB64]=useState(null);
+  const [insuranceB64,setInsuranceB64]=useState(null);
+  const [taxiPermitB64,setTaxiPermitB64]=useState(null);
+  const [inspectionB64,setInspectionB64]=useState(null);
+  const isTaxi=driverType==="تاكسي";
 
   const isManualBrand=carBrand==="أخرى (أدخل يدوياً)";
   const finalBrand=isManualBrand?carBrandManual:carBrand;
   const isManualModel=isManualBrand||carModel==="أخرى";
   const finalModel=isManualModel?carModelManual:carModel;
 
-  const handlePhoto=async(e,setter)=>{ const file=e.target.files[0];if(!file) return;if(file.size>5*1024*1024){setError("الصورة أكبر من 5MB");return;}setError("");try{setter(await compressToBase64(file));}catch{setError("خطأ في الصورة");} };
+  const handlePhoto=async(e,setter)=>{ const file=e.target.files[0];if(!file) return;if(file.size>5*1024*1024){setError(tt("الصورة أكبر من 5MB"));return;}setError("");try{setter(await compressToBase64(file));}catch{setError(tt("خطأ في الصورة"));} };
   const validateStep=()=>{
-    if(step===0&&(!gender||!firstName||!lastName||!birthDate||!wilaya)){setError("يرجى إكمال جميع الحقول ⚠️");return false;}
-    if(step===1&&(!carYear||!finalBrand||!finalModel||!carColor||!plateNumber||!ownerConfirm)){setError("يرجى إكمال بيانات السيارة ⚠️");return false;}
-    if(step===2&&!isUpdate&&(!carFrontB64||!carSideB64||!grayCardB64)){setError("يرجى رفع الصور الإلزامية ⚠️");return false;}
-    if(step===2&&isUpdate&&!grayCardB64){setError("يرجى رفع صورة البطاقة الرمادية الجديدة ⚠️");return false;}
+    if(step===0&&(!gender||!firstName||!lastName||!birthDate||!wilaya)){setError(tt("يرجى إكمال جميع الحقول ⚠️"));return false;}
+    if(step===1&&(!carYear||!finalBrand||!finalModel||!carColor||!plateNumber||!ownerConfirm)){setError(tt("يرجى إكمال بيانات السيارة ⚠️"));return false;}
+    if(step===0&&!hasLicense){setError(tt("رخصة السياقة السارية شرط للتسجيل كسائق ⚠️"));return false;}
+    if(step===2&&!isUpdate&&(!selfieB64||!licenseB64||!carFrontB64||!carSideB64||!grayCardB64||!insuranceB64||(isTaxi&&!taxiPermitB64))){setError(tt("يرجى رفع جميع الوثائق الإلزامية (المعلَّمة *) ⚠️"));return false;}
+    if(step===2&&isUpdate&&(!grayCardB64||!insuranceB64||!carFrontB64||!carSideB64)){setError(tt("عند تغيير السيارة: ارفع البطاقة الرمادية والتأمين وصورتَي السيارة ⚠️"));return false;}
     return true;
   };
   const handleSubmit=async()=>{
@@ -708,48 +721,49 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
       const m = today.getMonth() - birth.getMonth();
       if(m < 0 || (m===0 && today.getDate() < birth.getDate())) age--;
       if(age < 18){
-        setError("⚠️ يجب أن يكون عمرك 18 سنة أو أكثر للتسجيل كسائق");
+        setError(tt("⚠️ يجب أن يكون عمرك 18 سنة أو أكثر للتسجيل كسائق"));
         return;
       }
     }
     setSaving(true);setError("");
     try {
-      const updateData={ verificationStatus:"pending",carYear,carBrand:finalBrand,carModel:finalModel,carColor,plateNumber:plateNumber.trim().toUpperCase(),ownerConfirm,hasLicense,hasCar,grayCardUrl:grayCardB64,rejectionReason:null,submittedAt:serverTimestamp() };
+      const updateData={ verificationStatus:"pending",carYear,carBrand:finalBrand,carModel:finalModel,carColor,plateNumber:plateNumber.trim().toUpperCase(),ownerConfirm,hasLicense,hasCar,grayCardUrl:grayCardB64,insuranceUrl:insuranceB64,inspectionUrl:inspectionB64||null,rejectionReason:null,submittedAt:serverTimestamp() };
       if(!isUpdate){
         const finalFirstName = existingData?.firstName || firstName;
         const finalLastName = existingData?.lastName || lastName;
-        Object.assign(updateData,{ uid,email:userEmail||"",name:`${finalFirstName} ${finalLastName}`,firstName:finalFirstName,lastName:finalLastName,gender,birthDate,driverType,wilaya,daira,selfieUrl:selfieB64,carFrontUrl:carFrontB64,carSideUrl:carSideB64,licenseUrl:licenseB64||null,role:"driver",isOnline:false,location:null,rating:0,totalRatings:0,totalRides:0,points:0 });
+        Object.assign(updateData,{ uid,email:userEmail||"",name:`${finalFirstName} ${finalLastName}`,firstName:finalFirstName,lastName:finalLastName,gender,birthDate,driverType,wilaya,daira,selfieUrl:selfieB64,carFrontUrl:carFrontB64,carSideUrl:carSideB64,licenseUrl:licenseB64,taxiPermitUrl:taxiPermitB64||null,role:"driver",isOnline:false,location:null,rating:0,totalRatings:0,totalRides:0,points:0 });
       }
-      else { if(selfieB64) updateData.selfieUrl=selfieB64; if(carFrontB64) updateData.carFrontUrl=carFrontB64; if(carSideB64) updateData.carSideUrl=carSideB64; if(licenseB64) updateData.licenseUrl=licenseB64; }
+      else { if(selfieB64) updateData.selfieUrl=selfieB64; if(carFrontB64) updateData.carFrontUrl=carFrontB64; if(carSideB64) updateData.carSideUrl=carSideB64; if(licenseB64) updateData.licenseUrl=licenseB64; if(taxiPermitB64) updateData.taxiPermitUrl=taxiPermitB64; }
       await setDoc(doc(db,"drivers",uid),updateData,{merge:true});
       onDone();
-    } catch(err){setError("خطأ: "+(err.message||"حاول مرة أخرى"));}
+    } catch(err){setError(tt("خطأ: ")+(err.message||tt("حاول مرة أخرى")));}
     setSaving(false);
   };
-  const modelOptions=carBrand&&!isManualBrand?[...(CAR_MODELS[carBrand]||[]),"أخرى"]:[];
+  const modelOptions=carBrand&&!isManualBrand?[...(CAR_MODELS[carBrand]||[]),tt("أخرى")]:[];
   const stepsToShow=isUpdate?STEPS.slice(1):STEPS;
   const currentStepIdx=isUpdate?step-1:step;
   return (
-    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl" }}>
+    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir() }}>
       <div style={{ background:C.card,padding:"48px 20px 20px",borderBottom:`1px solid ${C.border}` }}>
-        <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>{isUpdate?"تحديث بيانات السيارة":"توثيق حساب السائق"}</div>
-        <div style={{ fontSize:20,fontWeight:900,color:C.text,marginBottom:16 }}>{STEPS[step].icon} {STEPS[step].label}</div>
+        <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>{isUpdate?tt("تحديث بيانات السيارة"):tt("توثيق حساب السائق")}</div>
+        {onSwitchRole&&!isUpdate&&<button onClick={()=>onSwitchRole("passenger")} style={{ float:"left",background:"none",border:`1px solid ${C.border}`,borderRadius:10,padding:"6px 12px",color:C.textMuted,fontFamily:"inherit",fontSize:12,cursor:"pointer" }}>{tt("🧍 العودة لحساب الراكب")}</button>}
+        <div style={{ fontSize:20,fontWeight:900,color:C.text,marginBottom:16 }}>{STEPS[step].icon} {tt(STEPS[step].label)}</div>
         <div style={{ display:"flex",gap:6 }}>{stepsToShow.map((s,i)=><div key={s.id} style={{ flex:1,height:4,borderRadius:2,background:i<=currentStepIdx?C.orange:C.border,transition:"all 0.3s" }} />)}</div>
       </div>
       <div style={{ padding:"20px 20px 120px" }}>
         {step===0&&!isUpdate&&(<>
-          <SelectField label="الجنس" value={gender} onChange={setGender} placeholder="اختر الجنس" options={["ذكر","أنثى"]} />
-          <InputField label="الاسم" value={firstName} onChange={setFirstName} placeholder="أدخل اسمك" />
-          <InputField label="اللقب" value={lastName} onChange={setLastName} placeholder="أدخل لقبك" />
+          <SelectField label={tt("الجنس")} value={gender} onChange={setGender} placeholder={tt("اختر الجنس")} options={["ذكر","أنثى"]} />
+          <InputField label={tt("الاسم")} value={firstName} onChange={setFirstName} placeholder={tt("أدخل اسمك")} />
+          <InputField label={tt("اللقب")} value={lastName} onChange={setLastName} placeholder={tt("أدخل لقبك")} />
           <div style={{ marginBottom:14 }}>
-            <div style={{ fontSize:13,color:C.textMuted,marginBottom:6,fontWeight:600 }}>تاريخ الميلاد *</div>
+            <div style={{ fontSize:13,color:C.textMuted,marginBottom:6,fontWeight:600 }}>{tt("تاريخ الميلاد *")}</div>
             <BirthDatePicker value={birthDate} onChange={setBirthDate} />
           </div>
-          <SelectField label="نوع السائق" value={driverType} onChange={setDriverType} placeholder="اختر" options={["تاكسي","سيارة خاصة","حافلة صغيرة"]} />
-          <SelectField label="الولاية" value={wilaya} onChange={setWilaya} placeholder="اختر ولايتك" options={WILAYAS} />
-          <InputField label="الدائرة" value={daira} onChange={setDaira} placeholder="أدخل الدائرة" required={false} />
+          <SelectField label={tt("نوع السائق")} value={driverType} onChange={setDriverType} placeholder={tt("اختر")} options={["تاكسي","سيارة خاصة","حافلة صغيرة"]} />
+          <SelectField label={tt("الولاية")} value={wilaya} onChange={setWilaya} placeholder={tt("اختر ولايتك")} options={WILAYAS} />
+          <InputField label={tt("الدائرة")} value={daira} onChange={setDaira} placeholder={tt("أدخل الدائرة")} required={false} />
           <div style={{ background:C.card,borderRadius:14,padding:16,marginBottom:14,border:`1px solid ${C.border}` }}>
-            {[{label:"لديّ سيارة خاصة",value:hasCar,set:setHasCar},{label:"لديّ رخصة سياقة سارية",value:hasLicense,set:setHasLicense}].map((item,i)=>(
+            {[{label:tt("لديّ سيارة خاصة"),value:hasCar,set:setHasCar},{label:tt("لديّ رخصة سياقة سارية"),value:hasLicense,set:setHasLicense}].map((item,i)=>(
               <div key={i} onClick={()=>item.set(!item.value)} style={{ display:"flex",alignItems:"center",gap:12,padding:"10px 0",cursor:"pointer",borderBottom:i===0?`1px solid ${C.border}`:"none" }}>
                 <div style={{ width:22,height:22,borderRadius:6,border:`2px solid ${item.value?C.orange:C.border}`,background:item.value?C.orange:"transparent",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}>{item.value&&<span style={{ color:"#fff",fontSize:13,fontWeight:900 }}>✓</span>}</div>
                 <span style={{ fontSize:13,color:C.text }}>{item.label}</span>
@@ -758,37 +772,41 @@ function DriverVerificationForm({ uid, userEmail, existingData, onDone, isUpdate
           </div>
         </>)}
         {step===1&&(<>
-          {isUpdate&&<div style={{ background:`${C.orange}22`,borderRadius:12,padding:"10px 14px",marginBottom:16,border:`1px solid ${C.orange}44` }}><div style={{ fontSize:12,color:C.orange,fontWeight:600 }}>🔄 أدخل بيانات سيارتك الجديدة — ستُعاد المصادقة من الإدارة</div></div>}
-          <SelectField label="سنة الصنع" value={carYear} onChange={setCarYear} placeholder="اختر السنة" options={YEARS} />
-          <SelectField label="الماركة" value={carBrand} onChange={v=>{setCarBrand(v);setCarModel("");setCarModelManual("");setCarBrandManual("");}} placeholder="اختر الماركة" options={CAR_BRANDS} />
-          {isManualBrand&&<InputField label="أدخل الماركة يدوياً" value={carBrandManual} onChange={setCarBrandManual} placeholder="مثال: LADA..." dir="ltr" />}
-          {!isManualBrand&&carBrand&&<SelectField label="الموديل" value={carModel} onChange={setCarModel} placeholder="اختر الموديل" options={modelOptions} />}
-          {(isManualBrand||carModel==="أخرى")&&<InputField label="أدخل الموديل يدوياً" value={carModelManual} onChange={setCarModelManual} placeholder="مثال: 206 Plus..." dir="ltr" />}
-          <SelectField label="اللون" value={carColor} onChange={setCarColor} placeholder="اختر اللون" options={COLORS} />
+          {isUpdate&&<div style={{ background:`${C.orange}22`,borderRadius:12,padding:"10px 14px",marginBottom:16,border:`1px solid ${C.orange}44` }}><div style={{ fontSize:12,color:C.orange,fontWeight:600 }}>{tt("🔄 أدخل بيانات سيارتك الجديدة — ستُعاد المصادقة من الإدارة")}</div></div>}
+          <SelectField label={tt("سنة الصنع")} value={carYear} onChange={setCarYear} placeholder={tt("اختر السنة")} options={YEARS} />
+          <SelectField label={tt("الماركة")} value={carBrand} onChange={v=>{setCarBrand(v);setCarModel("");setCarModelManual("");setCarBrandManual("");}} placeholder={tt("اختر الماركة")} options={CAR_BRANDS} />
+          {isManualBrand&&<InputField label={tt("أدخل الماركة يدوياً")} value={carBrandManual} onChange={setCarBrandManual} placeholder={tt("مثال: LADA...")} dir="ltr" />}
+          {!isManualBrand&&carBrand&&<SelectField label={tt("الموديل")} value={carModel} onChange={setCarModel} placeholder={tt("اختر الموديل")} options={modelOptions} />}
+          {(isManualBrand||carModel==="أخرى")&&<InputField label={tt("أدخل الموديل يدوياً")} value={carModelManual} onChange={setCarModelManual} placeholder={tt("مثال: 206 Plus...")} dir="ltr" />}
+          <SelectField label={tt("اللون")} value={carColor} onChange={setCarColor} placeholder={tt("اختر اللون")} options={COLORS} />
           <div style={{ marginBottom:14 }}>
-            <div style={{ fontSize:13,color:C.textMuted,marginBottom:6,fontWeight:600 }}>رقم اللوحة *</div>
+            <div style={{ fontSize:13,color:C.textMuted,marginBottom:6,fontWeight:600 }}>{tt("رقم اللوحة *")}</div>
             <div style={{ display:"flex",gap:8 }}>
               <div style={{ background:C.greenLight,border:`1px solid ${C.green}44`,borderRadius:10,padding:"12px 14px",fontSize:14,color:C.green,fontWeight:700,whiteSpace:"nowrap" }}>🇩🇿 DZ</div>
               <input value={plateNumber} onChange={e=>setPlateNumber(e.target.value.toUpperCase())} placeholder="213-01-DZ" maxLength={15} style={{ flex:1,background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"13px 16px",fontFamily:"inherit",fontSize:15,color:C.text,outline:"none",direction:"ltr",textAlign:"left",fontWeight:700 }} />
             </div>
           </div>
-          <SelectField label="هل تملك إذن باستخدام السيارة؟" value={ownerConfirm} onChange={setOwnerConfirm} placeholder="اختر" options={["نعم، أنا المالك","نعم، لديّ إذن المالك"]} />
+          <SelectField label={tt("هل تملك إذن باستخدام السيارة؟")} value={ownerConfirm} onChange={setOwnerConfirm} placeholder={tt("اختر")} options={["نعم، أنا المالك","نعم، لديّ إذن المالك"]} />
         </>)}
         {step===2&&(<>
-          {isUpdate&&<div style={{ background:`${C.blue}15`,borderRadius:12,padding:"10px 14px",marginBottom:16,border:`1px solid ${C.blue}44` }}><div style={{ fontSize:12,color:C.blue,fontWeight:600 }}>📌 البطاقة الرمادية إلزامية · باقي الصور اختيارية</div></div>}
-          <PhotoUpload label="🤳 صورة شخصية (سيلفي)" preview={selfieB64} onSelect={e=>handlePhoto(e,setSelfieB64)} required={false} />
-          <PhotoUpload label="🚗 صورة السيارة من الأمام" preview={carFrontB64} onSelect={e=>handlePhoto(e,setCarFrontB64)} required={!isUpdate} />
-          <PhotoUpload label="🚗 صورة السيارة من الجانب" preview={carSideB64} onSelect={e=>handlePhoto(e,setCarSideB64)} required={!isUpdate} />
-          <PhotoUpload label="📄 البطاقة الرمادية" preview={grayCardB64} onSelect={e=>handlePhoto(e,setGrayCardB64)} required={true} />
-          <PhotoUpload label="🪪 رخصة السياقة" preview={licenseB64} onSelect={e=>handlePhoto(e,setLicenseB64)} required={false} />
+          {isUpdate&&<div style={{ background:`${C.blue}15`,borderRadius:12,padding:"10px 14px",marginBottom:16,border:`1px solid ${C.blue}44` }}><div style={{ fontSize:12,color:C.blue,fontWeight:600 }}>{tt("📌 عند تغيير السيارة: البطاقة الرمادية والتأمين وصورتا السيارة إلزامية")}</div></div>}
+          <div style={{ fontSize:12,color:C.textMuted,marginBottom:12,lineHeight:1.7 }}>{tt("الوثائق المعلَّمة بـ * إلزامية. تُستعمل للتحقق من هويتك وسيارتك فقط ولا تُعرض للركاب.")}</div>
+          <PhotoUpload label={tt("🤳 صورة شخصية واضحة للوجه *")} preview={selfieB64} onSelect={e=>handlePhoto(e,setSelfieB64)} required={!isUpdate} />
+          <PhotoUpload label={tt("🪪 رخصة السياقة (الوجه الأمامي) *")} preview={licenseB64} onSelect={e=>handlePhoto(e,setLicenseB64)} required={!isUpdate} />
+          <PhotoUpload label={tt("📄 البطاقة الرمادية *")} preview={grayCardB64} onSelect={e=>handlePhoto(e,setGrayCardB64)} required={true} />
+          <PhotoUpload label={tt("🛡️ شهادة التأمين السارية *")} preview={insuranceB64} onSelect={e=>handlePhoto(e,setInsuranceB64)} required={true} />
+          <PhotoUpload label={tt("🚗 صورة السيارة من الأمام (اللوحة ظاهرة) *")} preview={carFrontB64} onSelect={e=>handlePhoto(e,setCarFrontB64)} required={true} />
+          <PhotoUpload label={tt("🚗 صورة السيارة من الجانب *")} preview={carSideB64} onSelect={e=>handlePhoto(e,setCarSideB64)} required={true} />
+          {isTaxi&&<PhotoUpload label={tt("🚖 رخصة استغلال سيارة الأجرة *")} preview={taxiPermitB64} onSelect={e=>handlePhoto(e,setTaxiPermitB64)} required={!isUpdate} />}
+          <PhotoUpload label={tt("🔧 شهادة المراقبة التقنية (اختياري)")} preview={inspectionB64} onSelect={e=>handlePhoto(e,setInspectionB64)} required={false} />
         </>)}
         {error&&<div style={{ background:C.redLight,borderRadius:12,padding:"12px 16px",color:C.red,fontSize:13,marginBottom:16,border:`1px solid ${C.red}44`,textAlign:"center" }}>{error}</div>}
         <div style={{ display:"flex",gap:10,marginTop:8 }}>
-          {step>(isUpdate?1:0)&&<button onClick={()=>{setStep(s=>s-1);setError("");}} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:"14px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>← السابق</button>}
+          {step>(isUpdate?1:0)&&<button onClick={()=>{setStep(s=>s-1);setError("");}} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:"14px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>{tt("← السابق")}</button>}
           {step<STEPS.length-1
-            ?<button onClick={()=>{if(validateStep()){setError("");setStep(s=>s+1);}}} style={{ flex:2,background:`linear-gradient(135deg,${C.orange},${C.orangeDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:15 }}>التالي →</button>
+            ?<button onClick={()=>{if(validateStep()){setError("");setStep(s=>s+1);}}} style={{ flex:2,background:`linear-gradient(135deg,${C.orange},${C.orangeDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:15 }}>{tt("التالي →")}</button>
             :<button onClick={handleSubmit} disabled={saving} style={{ flex:2,background:saving?C.border:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:saving?"default":"pointer",fontSize:15,opacity:saving?0.7:1,display:"flex",alignItems:"center",justifyContent:"center",gap:8 }}>
-              {saving?<><span style={{ width:16,height:16,border:"2px solid #fff",borderTopColor:"transparent",borderRadius:"50%",display:"inline-block",animation:"spin 1s linear infinite" }} />جارٍ الحفظ...</>:"✅ إرسال للمراجعة"}
+              {saving?<><span style={{ width:16,height:16,border:"2px solid #fff",borderTopColor:"transparent",borderRadius:"50%",display:"inline-block",animation:"spin 1s linear infinite" }} />{tt("جارٍ الحفظ...")}</>:tt("✅ إرسال للمراجعة")}
             </button>}
         </div>
       </div>
@@ -801,23 +819,28 @@ function useDriverStatus(uid) {
   const [status,setStatus]=useState(null);
   const [data,setData]=useState(null);
   const [loading,setLoading]=useState(true);
+  const live=useRef({t:0,on:false});
   useEffect(()=>{
     if(!uid){setLoading(false);return;}
-    const u=onSnapshot(doc(db,"drivers",uid),snap=>{if(snap.exists()){const d=snap.data();setStatus(d.verificationStatus||"none");setData(d);}else{setStatus("none");setData(null);}setLoading(false);},()=>{setStatus("none");setLoading(false);});
+    const u=onSnapshot(doc(db,"drivers",uid),snap=>{if(snap.exists()){const d=snap.data();setStatus(d.verificationStatus||"none");setData(d);
+      // نسخة عامة مصغّرة لموقع السائق (للخريطة عند الركاب فقط): lat/lng/at بلا أي بيانات شخصية
+      try{ if(d.isOnline===true&&d.location&&d.verificationStatus==="approved"){ const now=Date.now(); if(now-live.current.t>15000){ live.current={t:now,on:true}; setDoc(doc(db,"driver_locs",uid),{lat:d.location.lat,lng:d.location.lng,at:now}).catch(()=>{}); } } else if(live.current.on){ live.current.on=false; deleteDoc(doc(db,"driver_locs",uid)).catch(()=>{}); } }catch(e){}
+    }else{setStatus("none");setData(null);}setLoading(false);},()=>{setStatus("none");setLoading(false);});
     return()=>u();
   },[uid]);
   return{status,data,loading};
 }
 
-function PendingView({onLogout}) {
+function PendingView({onLogout,onSwitchRole}) {
   return (
-    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl",display:"flex",alignItems:"center",justifyContent:"center",padding:24 }}>
+    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir(),display:"flex",alignItems:"center",justifyContent:"center",padding:24 }}>
       <div style={{ background:C.card,borderRadius:24,padding:40,textAlign:"center",maxWidth:360,width:"100%",border:`1px solid ${C.border}` }}>
         <img src="/logo192.png" alt="" style={{ width:80,height:80,objectFit:"contain",marginBottom:16 }} onError={e=>e.target.style.display="none"} />
         <div style={{ fontSize:72,marginBottom:16 }}>⏳</div>
-        <div style={{ fontWeight:900,fontSize:22,color:C.text,marginBottom:12 }}>طلبك قيد المراجعة</div>
-        <div style={{ fontSize:14,color:C.textMuted,lineHeight:1.8,marginBottom:20 }}>تم إرسال بياناتك للأدمن.<br/>عادةً <span style={{ color:C.orange,fontWeight:700 }}>24-48 ساعة</span></div>
-        <button onClick={onLogout} style={{ background:"none",border:`1px solid ${C.border}`,borderRadius:10,padding:"10px 20px",color:C.textMuted,fontFamily:"inherit",cursor:"pointer",fontSize:13 }}>🚪 تسجيل الخروج</button>
+        <div style={{ fontWeight:900,fontSize:22,color:C.text,marginBottom:12 }}>{tt("طلبك قيد المراجعة")}</div>
+        <div style={{ fontSize:14,color:C.textMuted,lineHeight:1.8,marginBottom:20 }}>{tt("تم إرسال بياناتك للأدمن.")}<br/>{tt("عادةً")} <span style={{ color:C.orange,fontWeight:700 }}>{tt("24-48 ساعة")}</span></div>
+        {onSwitchRole&&<button onClick={()=>onSwitchRole("passenger")} style={{ background:C.green,border:"none",borderRadius:12,padding:"12px 22px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:14,marginBottom:10,display:"block",marginInline:"auto" }}>{tt("🧍 استعمل حساب الراكب أثناء المراجعة")}</button>}
+        <button onClick={onLogout} style={{ background:"none",border:`1px solid ${C.border}`,borderRadius:10,padding:"10px 20px",color:C.textMuted,fontFamily:"inherit",cursor:"pointer",fontSize:13 }}>{tt("🚪 تسجيل الخروج")}</button>
       </div>
     </div>
   );
@@ -825,12 +848,12 @@ function PendingView({onLogout}) {
 
 function RejectedView({data,onRetry}) {
   return (
-    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl",display:"flex",alignItems:"center",justifyContent:"center",padding:24 }}>
+    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir(),display:"flex",alignItems:"center",justifyContent:"center",padding:24 }}>
       <div style={{ background:C.card,borderRadius:24,padding:32,textAlign:"center",maxWidth:360,width:"100%",border:`1px solid ${C.red}44` }}>
         <div style={{ fontSize:64,marginBottom:16 }}>❌</div>
-        <div style={{ fontWeight:900,fontSize:20,color:C.red,marginBottom:12 }}>تم رفض التوثيق</div>
-        {data?.rejectionReason&&<div style={{ background:C.redLight,borderRadius:12,padding:"14px",marginBottom:20,textAlign:"right",border:`1px solid ${C.red}44` }}><div style={{ fontSize:12,color:C.red,marginBottom:4,fontWeight:700 }}>سبب الرفض:</div><div style={{ fontSize:14,color:C.text }}>{data.rejectionReason}</div></div>}
-        <button onClick={onRetry} style={{ width:"100%",background:`linear-gradient(135deg,${C.orange},${C.orangeDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:15 }}>🔄 إعادة التوثيق</button>
+        <div style={{ fontWeight:900,fontSize:20,color:C.red,marginBottom:12 }}>{tt("تم رفض التوثيق")}</div>
+        {data?.rejectionReason&&<div style={{ background:C.redLight,borderRadius:12,padding:"14px",marginBottom:20,textAlign:"start",border:`1px solid ${C.red}44` }}><div style={{ fontSize:12,color:C.red,marginBottom:4,fontWeight:700 }}>{tt("سبب الرفض:")}</div><div style={{ fontSize:14,color:C.text }}>{data.rejectionReason}</div></div>}
+        <button onClick={onRetry} style={{ width:"100%",background:`linear-gradient(135deg,${C.orange},${C.orangeDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:15 }}>{tt("🔄 إعادة التوثيق")}</button>
       </div>
     </div>
   );
@@ -847,8 +870,8 @@ function DriverGPSMap({ driverLocation, passengerLocation, destLocation, mode })
   return (
     <div style={{ margin:"0 20px",borderRadius:16,overflow:"hidden",border:`2px solid ${mode==="pickup"?C.orange:C.green}` }}>
       <div style={{ background:C.card,padding:"8px 14px",display:"flex",justifyContent:"space-between",alignItems:"center" }}>
-        <span style={{ fontSize:13,fontWeight:700,color:C.text }}>{mode==="pickup"?"🗺️ التوجه نحو الراكب":"🗺️ التوجه نحو الوجهة"}</span>
-        {driverLocation&&target&&<span style={{ fontSize:12,color:mode==="pickup"?C.orange:C.green,fontWeight:700 }}>{getDistKm(driverLocation.lat,driverLocation.lng,target.lat,target.lng).toFixed(1)} كم</span>}
+        <span style={{ fontSize:13,fontWeight:700,color:C.text }}>{mode==="pickup"?tt("🗺️ التوجه نحو الراكب"):tt("🗺️ التوجه نحو الوجهة")}</span>
+        {driverLocation&&target&&<span style={{ fontSize:12,color:mode==="pickup"?C.orange:C.green,fontWeight:700 }}>{getDistKm(driverLocation.lat,driverLocation.lng,target.lat,target.lng).toFixed(1)}  {tt("كم")}</span>}
       </div>
       <GoogleMap mapContainerStyle={{ width:"100%",height:"220px" }} center={driverLocation||passengerLocation||{lat:36.737,lng:3.086}} zoom={15} onLoad={m=>mapRef.current=m} options={{ disableDefaultUI:true,zoomControl:true }}>
         {driverLocation&&<Marker position={driverLocation} icon={{ url:makeMarker("🚕","#0d0b1f"),scaledSize:new window.google.maps.Size(44,44) }} />}
@@ -878,15 +901,15 @@ function BirthDatePicker({ value, onChange }) {
   };
   const sel={ flex:1,minWidth:0,background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"13px 8px",fontFamily:"inherit",fontSize:15,fontWeight:700,color:C.text,outline:"none",textAlign:"center",textAlignLast:"center" };
   return (
-    <div style={{ display:"flex",gap:8,direction:"rtl" }}>
+    <div style={{ display:"flex",gap:8,direction:dir() }}>
       <select value={d} onChange={e=>{ setD(e.target.value); push(y,m,e.target.value); }} style={{ ...sel,flex:0.8 }}>
-        <option value="">اليوم</option>{days.map(x=><option key={x} value={x}>{x}</option>)}
+        <option value="">{tt("اليوم")}</option>{days.map(x=><option key={x} value={x}>{x}</option>)}
       </select>
       <select value={m} onChange={e=>{ setM(e.target.value); push(y,e.target.value,d); }} style={{ ...sel,flex:1.3 }}>
-        <option value="">الشهر</option>{BIRTH_MONTHS.map((n,i)=><option key={n} value={i+1}>{n}</option>)}
+        <option value="">{tt("الشهر")}</option>{BIRTH_MONTHS.map((n,i)=><option key={n} value={i+1}>{dv(n)}</option>)}
       </select>
       <select value={y} onChange={e=>{ setY(e.target.value); push(e.target.value,m,d); }} style={{ ...sel,flex:1 }}>
-        <option value="">السنة</option>{years.map(x=><option key={x} value={x}>{x}</option>)}
+        <option value="">{tt("السنة")}</option>{years.map(x=><option key={x} value={x}>{x}</option>)}
       </select>
     </div>
   );
@@ -904,16 +927,7 @@ function RatePassengerModal({ booking, onDone }) {
     try {
       if(!skip && stars>0 && booking?.passengerId){
         await addDoc(collection(db,"ratings"),{ type:"driver_to_passenger", targetId:booking.passengerId, driverId:booking.driverId, bookingId:booking.id, rating:stars, tags, comment:comment||null, createdAt:serverTimestamp() });
-        try {
-          const pSnap=await getDocs(query(collection(db,"passengers"),where("__name__","==",booking.passengerId)));
-          const pDoc=pSnap.docs[0];
-          if(pDoc){
-            const pd=pDoc.data();
-            const oldCount=pd.totalRatings||0, oldAvg=pd.rating||0;
-            const newCount=oldCount+1, newAvg=Math.round(((oldAvg*oldCount+stars)/newCount)*10)/10;
-            await updateDoc(doc(db,"passengers",booking.passengerId),{ rating:newAvg, totalRatings:newCount });
-          }
-        } catch(e){}
+        // متوسط تقييم الراكب يُحسب في الخادم (onNewRating)
       }
     } catch(e){}
     setSaving(false);
@@ -921,21 +935,21 @@ function RatePassengerModal({ booking, onDone }) {
   };
   return (
     <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:2000,backdropFilter:"blur(4px)",padding:20 }}>
-      <div style={{ background:C.card,borderRadius:24,padding:28,width:"100%",maxWidth:380,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl",border:`1px solid ${C.border}`,textAlign:"center" }}>
+      <div style={{ background:C.card,borderRadius:24,padding:28,width:"100%",maxWidth:380,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir(),border:`1px solid ${C.border}`,textAlign:"center" }}>
         <div style={{ fontSize:48,marginBottom:8 }}>🏁</div>
-        <div style={{ fontWeight:900,fontSize:18,color:C.text,marginBottom:4 }}>قيّم الراكب</div>
-        <div style={{ fontSize:13,color:C.textMuted,marginBottom:20 }}>{booking?.passengerName||"الراكب"}</div>
+        <div style={{ fontWeight:900,fontSize:18,color:C.text,marginBottom:4 }}>{tt("قيّم الراكب")}</div>
+        <div style={{ fontSize:13,color:C.textMuted,marginBottom:20 }}>{booking?.passengerName||tt("الراكب")}</div>
         <div style={{ display:"flex",justifyContent:"center",gap:8,marginBottom:18,direction:"ltr" }}>
           {[1,2,3,4,5].map(n=>(
             <span key={n} onClick={()=>setStars(n)} style={{ fontSize:32,cursor:"pointer",opacity:n<=stars?1:0.25 }}>⭐</span>
           ))}
         </div>
-        <TagPicker kind="passenger" stars={stars} value={tags} onChange={setTags} lang="ar" dark />
-        <textarea value={comment} onChange={e=>setComment(e.target.value)} placeholder="ملاحظة (اختياري)" rows={2} style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"10px 14px",fontFamily:"inherit",fontSize:13,color:C.text,outline:"none",resize:"none",direction:"rtl",marginBottom:16 }} />
+        <TagPicker kind="passenger" stars={stars} value={tags} onChange={setTags} lang={dl()} dark />
+        <textarea value={comment} onChange={e=>setComment(e.target.value)} placeholder={tt("ملاحظة (اختياري)")} rows={2} style={{ width:"100%",background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:"10px 14px",fontFamily:"inherit",fontSize:13,color:C.text,outline:"none",resize:"none",direction:dir(),marginBottom:16 }} />
         <div style={{ display:"flex",gap:10 }}>
-          <button onClick={()=>submit(true)} disabled={saving} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>تخطّي</button>
+          <button onClick={()=>submit(true)} disabled={saving} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer" }}>{tt("تخطّي")}</button>
           <button onClick={()=>submit(false)} disabled={saving||stars===0} style={{ flex:2,background:stars>0?`linear-gradient(135deg,${C.green},${C.greenDark})`:C.border,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:stars>0?"pointer":"default" }}>
-            {saving?"جارٍ الحفظ...":"✅ إرسال التقييم"}
+            {saving?tt("جارٍ الحفظ..."):tt("✅ إرسال التقييم")}
           </button>
         </div>
       </div>
@@ -948,7 +962,7 @@ function DriverNotificationToast({ notification, onClose }) {
   useEffect(()=>{ const t=setTimeout(onClose,6000); return()=>clearTimeout(t); },[notification]);
   if(!notification) return null;
   return (
-    <div onClick={onClose} style={{ position:"fixed",top:12,left:12,right:12,zIndex:5000,background:C.card,border:`1px solid ${C.green}`,borderRadius:16,padding:"14px 16px",boxShadow:"0 8px 24px rgba(0,0,0,0.4)",cursor:"pointer",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl" }}>
+    <div onClick={onClose} style={{ position:"fixed",top:12,left:12,right:12,zIndex:5000,background:C.card,border:`1px solid ${C.green}`,borderRadius:16,padding:"14px 16px",boxShadow:"0 8px 24px rgba(0,0,0,0.4)",cursor:"pointer",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir() }}>
       <div style={{ fontWeight:800,fontSize:14,color:C.text,marginBottom:2 }}>{notification.title}</div>
       <div style={{ fontSize:13,color:C.textMuted }}>{notification.body}</div>
     </div>
@@ -978,55 +992,58 @@ function DriverWalletScreen({ uid, driverData, onBack, onOpenEarnings }) {
       } catch(e){ console.log("point log:",e); }
     })();
   },[uid]);
-  const reasonLabel={ referral:"👥 دعوة صديق", bonus:"🎁 مكافأة مستوى", welcome:"🎉 هدية التسجيل بكود دعوة", mission:"🎯 مكافأة مهمة" };
+  const reasonLabel={ referral:tt("👥 دعوة صديق"), bonus:tt("🎁 مكافأة مستوى"), welcome:tt("🎉 هدية التسجيل بكود دعوة"), mission:tt("🎯 مكافأة مهمة") };
   return (
-    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl",paddingBottom:40 }}>
+    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir(),paddingBottom:40 }}>
       <div style={{ display:"flex",alignItems:"center",padding:"48px 20px 16px",gap:12 }}>
         <button onClick={onBack} style={{ width:42,height:42,borderRadius:"50%",background:C.card,border:`1px solid ${C.border}`,color:C.text,cursor:"pointer",fontSize:18 }}>→</button>
-        <div style={{ fontWeight:800,fontSize:18,color:C.text }}>💰 المحفظة والإحالة</div>
+        <div style={{ fontWeight:800,fontSize:18,color:C.text }}>{tt("💰 المحفظة والإحالة")}</div>
       </div>
+
+      {driverData?.founder&&<div style={{ marginBottom:10 }}><FounderBadge lang={dl()} no={driverData.founderNo} /></div>}
+      <MoneyWallet uid={uid} C={C} lang={dl()} />
 
       <div style={{ margin:"0 20px 14px",background:`linear-gradient(135deg,${C.greenLight},${C.card})`,border:`1px solid ${C.border}`,borderRadius:24,padding:24,position:"relative",overflow:"hidden" }}>
         <div style={{ position:"absolute",top:-24,left:-24,width:120,height:120,borderRadius:"50%",background:(C.green+"33") }} />
-        <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>نقاطك المتراكمة</div>
+        <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>{tt("نقاطك المتراكمة")}</div>
         <div style={{ fontSize:48,fontWeight:900,color:C.green }}>⭐ {points}</div>
         <div style={{ display:"flex",gap:18,marginTop:14 }}>
-          <div><div style={{ fontSize:20,fontWeight:900,color:"#fff" }}>{count}</div><div style={{ fontSize:11,color:C.textMuted }}>دعوة ناجحة</div></div>
+          <div><div style={{ fontSize:20,fontWeight:900,color:"#fff" }}>{count}</div><div style={{ fontSize:11,color:C.textMuted }}>{tt("دعوة ناجحة")}</div></div>
           <div style={{ width:1,background:"#ffffff22" }} />
-          <div><div style={{ fontSize:20,fontWeight:900,color:"#fff" }}>{driverData?.totalRides||0}</div><div style={{ fontSize:11,color:C.textMuted }}>رحلة</div></div>
+          <div><div style={{ fontSize:20,fontWeight:900,color:"#fff" }}>{driverData?.totalRides||0}</div><div style={{ fontSize:11,color:C.textMuted }}>{tt("رحلة")}</div></div>
         </div>
       </div>
 
       <div style={{ margin:"0 20px 14px",background:C.card,border:`1px solid ${C.border}`,borderRadius:20,padding:20 }}>
-        <div style={{ fontWeight:800,fontSize:15,color:C.text,marginBottom:4 }}>🎁 ادعُ أصدقاءك واكسب نقاطاً</div>
-        <div style={{ fontSize:13,color:C.textMuted,marginBottom:14 }}>كلما دعوت عدداً أكبر ارتفع مستواك وزادت نقاط كل دعوة.</div>
+        <div style={{ fontWeight:800,fontSize:15,color:C.text,marginBottom:4 }}>{tt("🎁 ادعُ أصدقاءك واكسب نقاطاً")}</div>
+        <div style={{ fontSize:13,color:C.textMuted,marginBottom:14 }}>{tt("كلما دعوت عدداً أكبر ارتفع مستواك وزادت نقاط كل دعوة.")}</div>
         <div style={{ background:(C.green+"18"),border:`2px dashed ${C.green}`,borderRadius:16,padding:"14px 20px",textAlign:"center",marginBottom:16 }}>
-          <div style={{ fontSize:12,color:C.textMuted,fontWeight:600,marginBottom:4 }}>كود الإحالة الخاص بك</div>
+          <div style={{ fontSize:12,color:C.textMuted,fontWeight:600,marginBottom:4 }}>{tt("كود الإحالة الخاص بك")}</div>
           <div style={{ fontSize:28,fontWeight:900,color:"#fff",letterSpacing:4 }}>{code||"—"}</div>
         </div>
-        {code&&<ShareButton code={code} lang="ar" accent={C.green} labelColor={C.textMuted} />}
+        {code&&<ShareButton code={code} lang={dl()} accent={C.green} labelColor={C.textMuted} />}
       </div>
 
       <div style={{ margin:"0 20px 14px" }}>
-        <TierProgress count={count} lang="ar" dark />
+        <TierProgress count={count} lang={dl()} dark />
       </div>
 
       <div style={{ margin:"0 20px 14px" }}>
-        <button onClick={onOpenEarnings} style={{ width:"100%",background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
+        <button onClick={onOpenEarnings} style={{ width:"100%",background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"start" }}>
           <span style={{ fontSize:22 }}>📊</span>
-          <div style={{ flex:1 }}><div>الإيرادات والرحلات</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>أرباحك من الرحلات بالفترات</div></div>
-          <span style={{ color:C.textMuted }}>←</span>
+          <div style={{ flex:1 }}><div>{tt("الإيرادات والرحلات")}</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>{tt("أرباحك من الرحلات بالفترات")}</div></div>
+          <span style={{ color:C.textMuted }}>{arrow()}</span>
         </button>
       </div>
 
       <div style={{ margin:"0 20px" }}>
-        <div style={{ fontWeight:800,fontSize:15,color:C.text,marginBottom:10 }}>سجل النقاط</div>
-        {log.length===0&&<div style={{ textAlign:"center",padding:"24px 0",color:C.textMuted,fontSize:13 }}>لا توجد حركات بعد — شارك كودك لتبدأ</div>}
+        <div style={{ fontWeight:800,fontSize:15,color:C.text,marginBottom:10 }}>{tt("سجل النقاط")}</div>
+        {log.length===0&&<div style={{ textAlign:"center",padding:"24px 0",color:C.textMuted,fontSize:13 }}>{tt("لا توجد حركات بعد — شارك كودك لتبدأ")}</div>}
         {log.map(r=>(
           <div key={r.id} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:"12px 14px",marginBottom:8,display:"flex",alignItems:"center",justifyContent:"space-between" }}>
             <div>
-              <div style={{ fontSize:13,color:C.text,fontWeight:600 }}>{reasonLabel[r.type]||"نقاط"}</div>
-              <div style={{ fontSize:11,color:C.textMuted,marginTop:2 }}>{r.createdAt?.toDate?.()?.toLocaleDateString("ar-DZ")||""}</div>
+              <div style={{ fontSize:13,color:C.text,fontWeight:600 }}>{reasonLabel[r.type]||tt("نقاط")}</div>
+              <div style={{ fontSize:11,color:C.textMuted,marginTop:2 }}>{r.createdAt?.toDate?.()?.toLocaleDateString(loc())||""}</div>
             </div>
             <div style={{ fontSize:16,fontWeight:900,color:C.green }}>+{r.points}</div>
           </div>
@@ -1036,9 +1053,10 @@ function DriverWalletScreen({ uid, driverData, onBack, onOpenEarnings }) {
   );
 }
 
-export default function DriverDashboard({ user, onLogout }) {
+export default function DriverDashboard({ user, onLogout, onSwitchRole, lang: langProp, setLang }) {
+  if(langProp) setDL(langProp);
   usePricing();
-  const {isLoaded}=useJsApiLoader({googleMapsApiKey:process.env.REACT_APP_GOOGLE_MAPS_KEY||"",libraries:LIBRARIES,language:"ar",region:"DZ"});
+  const {isLoaded}=useJsApiLoader({googleMapsApiKey:process.env.REACT_APP_GOOGLE_MAPS_KEY||"",libraries:LIBRARIES,language:dl(),region:"DZ"});
   const {status,data,loading}=useDriverStatus(user?.uid);
   const regions=useRegions();
   const regionOff=!!(regions.restrict&&codeOfLabel(data?.wilaya)&&!isEnabled(regions,codeOfLabel(data?.wilaya)));
@@ -1060,10 +1078,16 @@ export default function DriverDashboard({ user, onLogout }) {
   },[status,user?.uid]);
   const [online,setOnline]=useState(false);
   const [tab,setTab]=useState("home");
-  const [bookings,setBookings]=useState([]);
+  const [rawBookings,setBookings]=useState([]);
   const [acceptedBooking,setAcceptedBooking]=useState(null);
+  const acceptedRef=useRef(null); acceptedRef.current=acceptedBooking;
   const [driverScreen,setDriverScreen]=useState("dashboard");
   const [driverLocation,setDriverLocation]=useState(null);
+  const driverLocRef=useRef(null); driverLocRef.current=driverLocation;
+  const [nearTick,setNearTick]=useState(0);
+  useEffect(()=>{ const t=setInterval(()=>setNearTick(x=>x+1),15000); return()=>clearInterval(t); },[]);
+  const bookings=acceptedBooking?[]:rawBookings.filter(b=>isNearReq(b,driverLocation)); // الطلبات القريبة فقط، ولا طلبات جديدة أثناء رحلة جارية
+  void nearTick;
   const [showReport,setShowReport]=useState(false);
   const [showSessionAlert,setShowSessionAlert]=useState(false);
   const [showReset,setShowReset]=useState(false);
@@ -1139,7 +1163,7 @@ export default function DriverDashboard({ user, onLogout }) {
       });
     };
     goOnline();
-    return()=>{ if(user?.uid) setDoc(doc(db,"drivers",user.uid),{isOnline:false},{merge:true}).catch(()=>{}); };
+    return()=>{ if(user?.uid){ setDoc(doc(db,"drivers",user.uid),{isOnline:false,location:null},{merge:true}).catch(()=>{}); deleteDoc(doc(db,"driver_locs",user.uid)).catch(()=>{}); } };
   },[status,user?.uid,regionOff]);
 
   // استعادة الرحلة الجارية إذا كانت موجودة (مثلاً بعد الرجوع من تطبيق خرائط خارجي أدى لإغلاق التطبيق)
@@ -1160,14 +1184,56 @@ export default function DriverDashboard({ user, onLogout }) {
     restoreActiveTrip();
   },[status,user?.uid]);
 
+  const writeLocRef=useRef({t:0,lat:0,lng:0});
   const startTracking=(bookingId)=>{
     if(!navigator.geolocation) return;
     watchIdRef.current=navigator.geolocation.watchPosition(async pos=>{
       const loc={lat:pos.coords.latitude,lng:pos.coords.longitude};
       setDriverLocation(loc);
+      // توفير كتابات Firestore: لا أكثر من مرة كل 4 ثوانٍ إلا عند تحرك > 15 م
+      const W=writeLocRef.current, nowT=Date.now();
+      if(nowT-W.t<4000&&getDistKm(W.lat,W.lng,loc.lat,loc.lng)<0.015) return;
+      writeLocRef.current={t:nowT,lat:loc.lat,lng:loc.lng};
       try { await updateDoc(doc(db,"bookings",bookingId),{driverCurrentLocation:loc,driverLocationUpdatedAt:serverTimestamp()}); await setDoc(doc(db,"drivers",user.uid),{location:loc},{merge:true}); } catch(e){}
     },err=>console.log("GPS:",err),{enableHighAccuracy:true,maximumAge:2000,timeout:5000});
   };
+  // تتبّع موقع السائق باستمرار وهو متصل (يُحدّث فلترة الطلبات وتوزيعها من الخادم)
+  const idleWriteRef=useRef({t:0,lat:0,lng:0});
+  useEffect(()=>{
+    if(!online||!user?.uid||acceptedBooking||!navigator.geolocation) return;
+    const w=navigator.geolocation.watchPosition(pos=>{
+      const loc={lat:pos.coords.latitude,lng:pos.coords.longitude}; setDriverLocation(loc);
+      const W=idleWriteRef.current, now=Date.now();
+      if(now-W.t<30000&&getDistKm(W.lat,W.lng,loc.lat,loc.lng)<0.1) return;
+      idleWriteRef.current={t:now,lat:loc.lat,lng:loc.lng};
+      setDoc(doc(db,"drivers",user.uid),{location:loc,isOnline:true},{merge:true}).catch(()=>{});
+    },()=>{},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
+    return()=>navigator.geolocation.clearWatch(w);
+  },[online,user?.uid,!!acceptedBooking]); // eslint-disable-line react-hooks/exhaustive-deps
+  // الخصوصية: يُتتبَّع السائق فقط أثناء عمله. إن بقي التطبيق في الخلفية 10 دقائق بلا رحلة → نوقف الاتصال والتتبع تلقائياً
+  const bgTimerRef=useRef(null);
+  useEffect(()=>{
+    if(!online||!user?.uid) return;
+    const onVis=()=>{
+      if(document.visibilityState==="hidden"){
+        if(acceptedBooking) return;
+        clearTimeout(bgTimerRef.current);
+        bgTimerRef.current=setTimeout(()=>{
+          setOnline(false);
+          setDoc(doc(db,"drivers",user.uid),{isOnline:false,location:null},{merge:true}).catch(()=>{});
+          deleteDoc(doc(db,"driver_locs",user.uid)).catch(()=>{});
+        },10*60*1000);
+      } else { clearTimeout(bgTimerRef.current); }
+    };
+    document.addEventListener("visibilitychange",onVis);
+    return()=>{ document.removeEventListener("visibilitychange",onVis); clearTimeout(bgTimerRef.current); };
+  },[online,user?.uid,!!acceptedBooking]); // eslint-disable-line react-hooks/exhaustive-deps
+  // علامة "مشغول": السائق في رحلة فلا تصله طلبات جديدة (الرحلات التشاركية مستثناة)
+  const busyFlagRef=useRef(false);
+  useEffect(()=>{
+    if(!user?.uid) return; const busy=!!acceptedBooking?.id; if(busy===busyFlagRef.current) return; busyFlagRef.current=busy;
+    setDoc(doc(db,"drivers",user.uid),{busy,busyAt:busy?Date.now():0},{merge:true}).catch(()=>{});
+  },[acceptedBooking?.id,user?.uid]);
   const stopTracking=()=>{ if(watchIdRef.current){navigator.geolocation.clearWatch(watchIdRef.current);watchIdRef.current=null;} };
 
   const toggleOnline=async()=>{
@@ -1183,21 +1249,22 @@ export default function DriverDashboard({ user, onLogout }) {
     // لأن ذلك يتطلب فهرسًا مركّبًا (composite index) في Firestore — وإن لم
     // يُنشأ هذا الفهرس، تفشل onSnapshot بصمت ولا تظهر أي طلبات للسائق إطلاقًا
     // (وهذا بالضبط كان يسبب عدم ظهور الطلبات رغم وصول الإشعار). الترتيب الآن يتم يدويًا بعد الجلب.
-    const q=query(collection(db,"bookings"),where("status","==","pending"));
+    const q=query(collection(db,"bookings"),where("status","==","pending"),limit(100));
     const u=onSnapshot(q,snap=>{
       setBookingsError("");
       const now=Date.now();
       const fresh=snap.docs.map(d=>({id:d.id,...d.data()}))
         .filter(b=>b.status==="pending"&&(now-(b.createdAt?.toMillis?.())||0)<10*60*1000)
         .sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0));
-      const freshIds=new Set(fresh.map(b=>b.id));
-      const isNew=fresh.some(b=>!knownBookingIdsRef.current.has(b.id));
-      if(isNew && knownBookingIdsRef.current.size>0) alertNewBooking(); // لا ننبّه عند أول تحميل، فقط عند وصول طلب جديد فعلاً
+      const nearFresh=fresh.filter(b=>isNearReq(b,driverLocRef.current));
+      const freshIds=new Set(nearFresh.map(b=>b.id));
+      const isNew=nearFresh.some(b=>!knownBookingIdsRef.current.has(b.id));
+      if(isNew && knownBookingIdsRef.current.size>0 && !acceptedRef.current) alertNewBooking(); // لا ننبّه عند أول تحميل، ولا لطلب بعيد
       knownBookingIdsRef.current=freshIds;
       setBookings(fresh);
     }, err=>{
       console.error("bookings onSnapshot error:", err);
-      setBookingsError(err.code==="permission-denied"?"🔒 قواعد Firestore ترفض قراءة الطلبات":"⚠️ تعذر تحميل الطلبات: "+(err.message||err.code));
+      setBookingsError(err.code==="permission-denied"?tt("🔒 قواعد Firestore ترفض قراءة الطلبات"):tt("⚠️ تعذر تحميل الطلبات: ")+(err.message||err.code));
     });
     return()=>u();
   },[online,user?.uid]);
@@ -1220,6 +1287,9 @@ export default function DriverDashboard({ user, onLogout }) {
   const [showMissions,setShowMissions]=useState(false);
   const [showDemand,setShowDemand]=useState(false);
   const [showShared,setShowShared]=useState(false);
+  // حفظ الشاشة الفرعية الحالية (محفظة/أرباح/مهام...) لتبقى بعد تحديث الصفحة
+  useEffect(()=>{ try{ const v=sessionStorage.getItem("taxidz_dview"); if(v==="wallet")setShowWallet(true); else if(v==="earnings")setShowEarnings(true); else if(v==="missions")setShowMissions(true); else if(v==="shared")setShowShared(true); else if(v==="demand")setShowDemand(true); else if(v==="subscription")setShowSubscription(true); }catch(e){} },[]);
+  useEffect(()=>{ try{ const v=showWallet?"wallet":showEarnings?"earnings":showMissions?"missions":showShared?"shared":showDemand?"demand":showSubscription?"subscription":""; if(v) sessionStorage.setItem("taxidz_dview",v); else sessionStorage.removeItem("taxidz_dview"); }catch(e){} },[showWallet,showEarnings,showMissions,showShared,showDemand,showSubscription]);
   const [showCodeGate,setShowCodeGate]=useState(false);
   const chatAlert=useChatAlert({ bookingId:acceptedBooking?.id, userId:user?.uid, open:showChat });
   const block=useAccountBlock("drivers",user?.uid);
@@ -1227,6 +1297,26 @@ export default function DriverDashboard({ user, onLogout }) {
   useEffect(()=>{ if(block.blocked&&user?.uid) setDoc(doc(db,"drivers",user.uid),{isOnline:false},{merge:true}).catch(()=>{}); },[block.blocked]);
   const verifyCode=async(code)=>{ const f=httpsCallable(cloudFunctions,"verifyRideCode"); await f({bookingId:acceptedBooking.id,code}); setShowCodeGate(false); setDriverScreen("ride"); };
   const startRide=async(skipped)=>{ const sk=skipped===true; setShowCodeGate(false); if(acceptedBooking?.id){ try{ await updateDoc(doc(db,"bookings",acceptedBooking.id),{status:"arrived",arrivedAt:serverTimestamp(),codeVerified:!sk,...(sk?{codeSkipped:true}:{})}); }catch(e){} } setDriverScreen("ride"); };
+  // عروض السعر المضاد: أرقام الحجوزات التي عرضتُ عليها سعراً (وانتهاء كل عرض)
+  const [myOffers,setMyOffers]=useState({});
+  const offerIdsKey=Object.keys(myOffers).join(",");
+  useEffect(()=>{
+    const ids=offerIdsKey?offerIdsKey.split(","):[]; if(!ids.length||!user?.uid||acceptedRef.current) return;
+    const unsubs=ids.map(id=>onSnapshot(doc(db,"bookings",id),async snap=>{
+      if(!snap.exists()){ setMyOffers(p=>{const n={...p};delete n[id];return n;}); return; }
+      const d=snap.data();
+      if(d.driverId===user.uid&&d.status==="accepted"&&!acceptedRef.current){
+        // الراكب قبل عرضي: أُكمل بيانات السائق (الهاتف واللوحة...) وأبدأ الرحلة كما في القبول المباشر
+        acceptedRef.current=true;
+        try{ await updateDoc(doc(db,"bookings",id),{driverInfo:{name:data?.name||"السائق",phone:data?.phone||"",carBrand:data?.carBrand||"",carModel:data?.carModel||"",carColor:data?.carColor||"",plateNumber:data?.plateNumber||"",rating:data?.rating||null,selfieUrl:data?.selfieUrl||null,carFrontUrl:data?.carFrontUrl||null,founder:data?.founder===true,uid:user.uid}}); }catch(e){}
+        setAcceptedBooking({id,...d});setDriverScreen("pickup");setBookings([]);setMyOffers({});startTracking(id);
+        try{ await updateDoc(doc(db,"drivers",user.uid),{totalRides:increment(1)}); }catch(e){}
+      } else if(d.status!=="pending"||(d.driverId&&d.driverId!==user.uid)){
+        setMyOffers(p=>{const n={...p};delete n[id];return n;});
+      }
+    }));
+    return()=>unsubs.forEach(u=>u());
+  },[offerIdsKey,user?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
   const acceptBooking=async(booking)=>{
     try {
       await updateDoc(doc(db,"bookings",booking.id),{status:"accepted",driverId:user.uid,driverInfo:{name:data?.name||"السائق",phone:data?.phone||"",carBrand:data?.carBrand||"",carModel:data?.carModel||"",carColor:data?.carColor||"",plateNumber:data?.plateNumber||"",rating:data?.rating||null,selfieUrl:data?.selfieUrl||null,carFrontUrl:data?.carFrontUrl||null,uid:user.uid},acceptedAt:serverTimestamp()});
@@ -1237,15 +1327,15 @@ export default function DriverDashboard({ user, onLogout }) {
   };
   const rejectBooking=(id)=>setBookings(p=>p.filter(b=>b.id!==id));
   const sendSOS=async()=>{
-    if(!window.confirm("سيتم إرسال تنبيه طارئ فوري للإدارة مع موقعك الحالي. متابعة؟")) return;
+    if(!window.confirm(tt("سيتم إرسال تنبيه طارئ فوري للإدارة مع موقعك الحالي. متابعة؟"))) return;
     try {
       await addDoc(collection(db,"sos_alerts"),{
         driverId:user?.uid, driverName:data?.name||"سائق", driverPhone:data?.phone||"",
         bookingId:acceptedBooking?.id||null, passengerName:acceptedBooking?.passengerName||null,
         location:driverLocation||null, createdAt:serverTimestamp(),
       });
-      alert("🆘 تم إرسال التنبيه للإدارة");
-    } catch(e){ alert("تعذر إرسال التنبيه، حاول الاتصال مباشرة إن أمكن"); }
+      alert(tt("🆘 تم إرسال التنبيه للإدارة"));
+    } catch(e){ alert(tt("تعذر إرسال التنبيه، حاول الاتصال مباشرة إن أمكن")); }
   };
   const finishRide=async()=>{
     stopTracking();
@@ -1259,13 +1349,13 @@ export default function DriverDashboard({ user, onLogout }) {
     const b=acceptedBooking; if(!b?.id||b.pickupArrivedAt) return;
     setAcceptedBooking(x=>x?{...x,pickupArrivedAt:{local:true}}:x);
     try{ await updateDoc(doc(db,"bookings",b.id),{pickupArrivedAt:serverTimestamp()}); }catch(e){}
-    notifyDriver("📍 وصلت إلى الراكب","تم إبلاغ الراكب بوصولك. اطلب منه الرمز لبدء الرحلة.");
+    notifyDriver(tt("📍 وصلت إلى الراكب"),tt("تم إبلاغ الراكب بوصولك. اطلب منه الرمز لبدء الرحلة."));
   };
   // إنهاء الرحلة: يُسجَّل الإكمال فوراً فيظهر للراكب إشعار الوصول وشاشة التقييم
   const completeTrip=async()=>{
     endedHandledRef.current=true; stopTracking();
     if(acceptedBooking?.id){ try{ await updateDoc(doc(db,"bookings",acceptedBooking.id),{status:"completed",completedAt:serverTimestamp(),completedBy:"driver"}); }catch(e){} }
-    notifyDriver("🏁 وصلتما إلى الوجهة","قيّم الراكب (يمكنك التخطي)");
+    notifyDriver(tt("🏁 وصلتما إلى الوجهة"),tt("قيّم الراكب (يمكنك التخطي)"));
     setShowRatePassenger(true);
   };
   const cleanupTrip=()=>{ setShowRatePassenger(false); setAcceptedBooking(null); setDriverScreen("dashboard"); setShowChat(false); setShowReport(false); };
@@ -1277,11 +1367,35 @@ export default function DriverDashboard({ user, onLogout }) {
       if(!snap.exists()) return; const d=snap.data();
       if((d.status==="completed"||d.status==="rated")&&!endedHandledRef.current){
         endedHandledRef.current=true; stopTracking();
-        notifyDriver("🏁 وصلتما إلى الوجهة","قيّم الراكب (يمكنك التخطي)"); setShowRatePassenger(true);
+        notifyDriver(tt("🏁 وصلتما إلى الوجهة"),tt("قيّم الراكب (يمكنك التخطي)")); setShowRatePassenger(true);
       }
+      if(d.status==="arrived"&&driverScreenRef.current==="pickup"){ setShowCodeGate(false); setDriverScreen("ride"); notifyDriver(tt("🚀 بدأت الرحلة"),tt("التوجّه نحو الوجهة")); }
+      setPassLoc(d.passengerCurrentLocation||null);
     });
     return()=>u();
   },[acceptedBooking?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // مزامنة ذكية بالـGPS: السائق والراكب معاً 20 ثانية → تبدأ الرحلة / تنتهي تلقائياً
+  const [passLoc,setPassLoc]=useState(null);
+  const driverScreenRef=useRef("dashboard"); driverScreenRef.current=driverScreen;
+  const togetherRef=useRef({k:"",t:0,lat:0,lng:0});
+  const [syncTick,setSyncTick]=useState(0);
+  useEffect(()=>{ if(!acceptedBooking?.id) return; const i=setInterval(()=>setSyncTick(x=>x+1),4000); return()=>clearInterval(i); },[acceptedBooking?.id]);
+  useEffect(()=>{
+    const b=acceptedBooking, T=togetherRef.current, reset=()=>{ togetherRef.current={k:"",t:0,lat:0,lng:0}; };
+    if(!b?.id||!driverLocation||!passLoc||!passLoc.t||Math.abs(Date.now()-passLoc.t)>60000){ reset(); return; }
+    const together=getDistKm(driverLocation.lat,driverLocation.lng,passLoc.lat,passLoc.lng)<0.06;
+    let key="";
+    if(driverScreen==="pickup"&&!showCodeGate&&together) key="start";
+    else if(driverScreen==="ride"&&together&&b.destLat!=null&&getDistKm(driverLocation.lat,driverLocation.lng,b.destLat,b.destLng)<0.1) key="end";
+    if(!key){ reset(); return; }
+    const now=Date.now();
+    if(T.k!==key){ togetherRef.current={k:key,t:now,lat:driverLocation.lat,lng:driverLocation.lng}; return; }
+    if(now-T.t<20000) return;
+    // للبدء: يجب أن يكونا متحركين معاً (لا مجرد واقفين عند نقطة الانطلاق)
+    if(key==="start"&&getDistKm(T.lat,T.lng,driverLocation.lat,driverLocation.lng)<0.03) return;
+    reset();
+    if(key==="start") startRide(true); else completeTrip();
+  },[driverLocation,passLoc,driverScreen,acceptedBooking?.id,showCodeGate,syncTick]); // eslint-disable-line react-hooks/exhaustive-deps
   // اكتشاف الوصول تلقائياً عبر GPS (60 م من الراكب، 100 م من الوجهة)
   useEffect(()=>{
     const b=acceptedBooking; if(!b?.id||!driverLocation) return;
@@ -1289,19 +1403,19 @@ export default function DriverDashboard({ user, onLogout }) {
     if(driverScreen==="ride"&&!b.destNearAt&&b.destLat!=null&&getDistKm(driverLocation.lat,driverLocation.lng,b.destLat,b.destLng)<0.1){
       setAcceptedBooking(x=>x?{...x,destNearAt:{local:true}}:x);
       updateDoc(doc(db,"bookings",b.id),{destNearAt:serverTimestamp()}).catch(()=>{});
-      notifyDriver("📍 اقتربت من الوجهة","عند الوصول اضغط «إنهاء الرحلة»");
+      notifyDriver(tt("📍 اقتربت من الوجهة"),tt("عند الوصول اضغط «إنهاء الرحلة»"));
     }
   },[driverLocation,driverScreen,acceptedBooking?.id,acceptedBooking?.pickupArrivedAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const handleRetry=async()=>{try{await setDoc(doc(db,"drivers",user.uid),{verificationStatus:"none",submittedAt:null,rejectionReason:null},{merge:true});}catch(e){}};
 
-  if(loading) return <div style={{ minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif" }}><div style={{ textAlign:"center" }}><img src="/logo192.png" alt="" style={{ width:80,height:80,objectFit:"contain",marginBottom:16 }} onError={e=>e.target.style.display="none"} /><div style={{ color:C.textMuted,fontSize:14 }}>جارٍ التحقق...</div></div></div>;
-  if(status==="none"&&prefillLoading) return <div style={{ minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif" }}><div style={{ textAlign:"center" }}><img src="/logo192.png" alt="" style={{ width:80,height:80,objectFit:"contain",marginBottom:16 }} onError={e=>e.target.style.display="none"} /><div style={{ color:C.textMuted,fontSize:14 }}>جارٍ التحقق...</div></div></div>;
-  if(status==="none") return <DriverVerificationForm uid={user?.uid} userEmail={user?.email} existingData={passengerPrefill} onDone={()=>{}} isUpdate={false} />;
+  if(loading) return <div style={{ minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif" }}><div style={{ textAlign:"center" }}><img src="/logo192.png" alt="" style={{ width:80,height:80,objectFit:"contain",marginBottom:16 }} onError={e=>e.target.style.display="none"} /><div style={{ color:C.textMuted,fontSize:14 }}>{tt("جارٍ التحقق...")}</div></div></div>;
+  if(status==="none"&&prefillLoading) return <div style={{ minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif" }}><div style={{ textAlign:"center" }}><img src="/logo192.png" alt="" style={{ width:80,height:80,objectFit:"contain",marginBottom:16 }} onError={e=>e.target.style.display="none"} /><div style={{ color:C.textMuted,fontSize:14 }}>{tt("جارٍ التحقق...")}</div></div></div>;
+  if(status==="none") return <DriverVerificationForm uid={user?.uid} userEmail={user?.email} existingData={passengerPrefill} onDone={()=>{}} isUpdate={false} onSwitchRole={onSwitchRole} />;
   if(status==="rejected") return <RejectedView data={data} onRetry={handleRetry} />;
-  if(status==="pending") return <PendingView onLogout={onLogout} />;
+  if(status==="pending") return <PendingView onLogout={onLogout} onSwitchRole={onSwitchRole} />;
   if(showChangeVehicle) return <DriverVerificationForm uid={user?.uid} userEmail={user?.email} existingData={data} onDone={()=>setShowChangeVehicle(false)} isUpdate={true} />;
-  if(kicked) return <KickedScreen onLogout={onLogout} lang="ar" />;
-  if(block.blocked) return <AccountBlockedScreen info={block} onLogout={onLogout} lang="ar" />;
+  if(kicked) return <KickedScreen onLogout={onLogout} lang={dl()} />;
+  if(block.blocked) return <AccountBlockedScreen info={block} onLogout={onLogout} lang={dl()} />;
   if(showWallet) return <DriverWalletScreen uid={user?.uid} driverData={data} onBack={()=>setShowWallet(false)} onOpenEarnings={()=>{setShowWallet(false);setShowEarnings(true);}} />;
   if(showEarnings) return <EarningsPro C={C} uid={user?.uid} driverData={data} onBack={()=>setShowEarnings(false)} />;
   if(showMissions) return <MissionsScreen C={C} uid={user?.uid} onBack={()=>setShowMissions(false)} />;
@@ -1315,45 +1429,45 @@ export default function DriverDashboard({ user, onLogout }) {
   const eta=distToTarget?Math.max(1,Math.round(distToTarget/0.5)):null;
 
   const stats=[
-    {label:"إجمالي الرحلات",value:data?.totalRides||0,icon:"🚕",color:C.green},
-    {label:"التقييم",value:data?.rating||"جديد ⭐",icon:"🏆",color:C.yellow},
-    {label:"الطلبات الآن",value:bookings.length,icon:"🔔",color:C.orange},
-    {label:"النقاط",value:data?.points||0,icon:"⭐",color:C.gold},
+    {label:tt("إجمالي الرحلات"),value:data?.totalRides||0,icon:"🚕",color:C.green},
+    {label:tt("التقييم"),value:data?.rating||tt("جديد ⭐"),icon:"🏆",color:C.yellow},
+    {label:tt("الطلبات الآن"),value:bookings.length,icon:"🔔",color:C.orange},
+    {label:tt("النقاط"),value:data?.points||0,icon:"⭐",color:C.gold},
   ];
 
   return (
-    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl" }}>
+    <div style={{ minHeight:"100vh",background:C.bg,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir() }}>
       {showRatePassenger&&acceptedBooking&&<RatePassengerModal booking={acceptedBooking} onDone={cleanupTrip} />}
       {fcmToast&&<DriverNotificationToast notification={fcmToast} onClose={()=>setFcmToast(null)} />}
-      {showChat&&acceptedBooking&&<ChatBox bookingId={acceptedBooking.id} userId={user?.uid} userName={data?.name||"السائق"} otherName={acceptedBooking.passengerName||"الراكب"} onClose={()=>setShowChat(false)} />}
+      {showChat&&acceptedBooking&&<ChatBox bookingId={acceptedBooking.id} userId={user?.uid} userName={data?.name||tt("السائق")} otherName={acceptedBooking.passengerName||tt("الراكب")} onClose={()=>setShowChat(false)} />}
       {showSessionAlert&&(
         <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.9)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:9999,padding:24,backdropFilter:"blur(8px)" }}>
-          <div style={{ background:C.card,borderRadius:24,padding:28,width:"100%",maxWidth:380,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:"rtl",border:`1px solid ${C.red}44` }}>
+          <div style={{ background:C.card,borderRadius:24,padding:28,width:"100%",maxWidth:380,fontFamily:"'IBM Plex Sans Arabic',Cairo,sans-serif",direction:dir(),border:`1px solid ${C.red}44` }}>
             <div style={{ textAlign:"center",marginBottom:20 }}>
               <div style={{ fontSize:56,marginBottom:12 }}>🔐</div>
-              <div style={{ fontWeight:900,fontSize:20,color:C.text,marginBottom:8 }}>حسابك مفتوح في جهاز آخر!</div>
-              <div style={{ fontSize:13,color:C.textMuted,lineHeight:1.7 }}>تم اكتشاف أن حسابك مفتوح في جهاز آخر. هل تريد إغلاق الجهاز الآخر والمتابعة هنا؟</div>
+              <div style={{ fontWeight:900,fontSize:20,color:C.text,marginBottom:8 }}>{tt("حسابك مفتوح في جهاز آخر!")}</div>
+              <div style={{ fontSize:13,color:C.textMuted,lineHeight:1.7 }}>{tt("تم اكتشاف أن حسابك مفتوح في جهاز آخر. هل تريد إغلاق الجهاز الآخر والمتابعة هنا؟")}</div>
             </div>
             <div style={{ background:C.redLight,borderRadius:14,padding:"12px 16px",marginBottom:20,border:`1px solid ${C.red}44` }}>
-              <div style={{ fontSize:12,color:C.red,fontWeight:600 }}>⚠️ إذا فقدت هاتفك — اضغط "إغلاق الجهاز الآخر" لحماية حسابك فوراً</div>
+              <div style={{ fontSize:12,color:C.red,fontWeight:600 }}>{tt("⚠️ إذا فقدت هاتفك — اضغط \"إغلاق الجهاز الآخر\" لحماية حسابك فوراً")}</div>
             </div>
             <div style={{ display:"flex",gap:10 }}>
               <button onClick={async()=>{
                 import("firebase/auth").then(({getAuth,signOut:so})=>{ so(getAuth()).then(()=>{ localStorage.removeItem(SESSION_KEY); localStorage.removeItem("taxidz_role"); }); });
-              }} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer",fontSize:13 }}>تسجيل الخروج</button>
+              }} style={{ flex:1,background:C.border,border:"none",borderRadius:14,padding:14,color:C.text,fontFamily:"inherit",fontWeight:600,cursor:"pointer",fontSize:13 }}>{tt("تسجيل الخروج")}</button>
               <button onClick={async()=>{
                 const newId=generateSessionId();
                 localStorage.setItem(SESSION_KEY,newId);
                 try{await setDoc(doc(db,"drivers",user.uid),{activeSession:newId,lastSeen:serverTimestamp()},{merge:true});}catch(e){}
                 setShowSessionAlert(false);
-              }} style={{ flex:2,background:`linear-gradient(135deg,${C.red},#dc2626)`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:13 }}>✅ إغلاق الجهاز الآخر</button>
+              }} style={{ flex:2,background:`linear-gradient(135deg,${C.red},#dc2626)`,border:"none",borderRadius:14,padding:14,color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:13 }}>{tt("✅ إغلاق الجهاز الآخر")}</button>
             </div>
           </div>
         </div>
       )}
-      <ChatToast toast={chatAlert.toast} onOpen={()=>setShowChat(true)} onClose={chatAlert.clearToast} lang="ar" />
+      <ChatToast toast={chatAlert.toast} onOpen={()=>setShowChat(true)} onClose={chatAlert.clearToast} lang={dl()} />
       {showCodeGate&&acceptedBooking&&<RideCodeGate verify={verifyCode} passengerName={acceptedBooking.passengerName} onOk={()=>startRide()} onSkip={()=>startRide(true)} onCancel={()=>setShowCodeGate(false)} />}
-      {showReport&&acceptedBooking&&<DriverReportModal targetId={acceptedBooking.passengerId} targetName={acceptedBooking.passengerName||"الراكب"} driverId={user?.uid} driverName={data?.name||"السائق"} onClose={()=>setShowReport(false)} />}
+      {showReport&&acceptedBooking&&<DriverReportModal targetId={acceptedBooking.passengerId} targetName={acceptedBooking.passengerName||tt("الراكب")} driverId={user?.uid} driverName={data?.name||tt("السائق")} onClose={()=>setShowReport(false)} />}
       {showReset&&<DriverPinChange uid={user?.uid} phone={data?.phone} currentPin={data?.pinCode} onClose={()=>setShowReset(false)} />}
 
       {/* Header */}
@@ -1364,7 +1478,7 @@ export default function DriverDashboard({ user, onLogout }) {
               {data?.selfieUrl?<img src={data.selfieUrl} alt="av" style={{ width:"100%",height:"100%",objectFit:"cover" }} />:"👨‍✈️"}
             </div>
             <div>
-              <div style={{ fontSize:16,fontWeight:800,color:C.text }}>{data?.name||"سائق"}</div>
+              <div style={{ fontSize:16,fontWeight:800,color:C.text }}>{data?.name||tt("سائق")}</div>
               <div style={{ fontSize:12,color:C.textMuted }}>{data?.carBrand} {data?.carModel} {data?.carYear}</div>
               {data?.plateNumber&&<div style={{ fontSize:11,color:C.textLight,direction:"ltr",display:"inline-block" }}>🔢 {data.plateNumber}</div>}
             </div>
@@ -1374,7 +1488,7 @@ export default function DriverDashboard({ user, onLogout }) {
           </div>
         </div>
         {online&&<div style={{ background:C.greenLight,border:`1px solid ${C.green}44`,borderRadius:14,padding:"10px 14px",fontSize:13,color:C.green,fontWeight:800,display:"flex",alignItems:"center",gap:8 }}>
-          <span style={{ width:8,height:8,borderRadius:"50%",background:C.green,display:"inline-block",animation:"pulse 2s infinite" }} />🟢 متصل · {bookings.length} طلب
+          <span style={{ width:8,height:8,borderRadius:"50%",background:C.green,display:"inline-block",animation:"pulse 2s infinite" }} />{tt("🟢 متصل ·")} {bookings.length}  {tt("طلب")} <span style={{ opacity:.8,marginInlineStart:6,fontSize:11 }}>{tt("📍 موقعك مشارك أثناء الاتصال فقط")}</span>
         </div>}
         {bookingsError&&<div style={{ background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:10,padding:"8px 14px",fontSize:12,color:C.red,fontWeight:700,marginTop:8 }}>{bookingsError}</div>}
       </div>
@@ -1390,9 +1504,9 @@ export default function DriverDashboard({ user, onLogout }) {
               </div>
             ))}
           </div>
-          {regionOff&&<div style={{ margin:"10px 20px 0",background:"#3a2b00",border:"1px solid #8a6a00",borderRadius:14,padding:"12px 14px",fontSize:13,color:"#ffd978",lineHeight:1.7 }}>🚧 التطبيق غير مفعّل بعد في ولايتك ({data?.wilaya}). سنعلمك فور بدء الخدمة فيها.</div>}
+          {regionOff&&<div style={{ margin:"10px 20px 0",background:"#3a2b00",border:"1px solid #8a6a00",borderRadius:14,padding:"12px 14px",fontSize:13,color:"#ffd978",lineHeight:1.7 }}>{tt("🚧 التطبيق غير مفعّل بعد في ولايتك (")}{data?.wilaya}{tt("). سنعلمك فور بدء الخدمة فيها.")}</div>}
           <div style={{ padding:"10px 20px 0",display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr",gap:8 }}>
-            {[["🚐","تشاركية",()=>setShowShared(true)],["🎯","المهام",()=>setShowMissions(true)],["🔥","مناطق الطلب",()=>setShowDemand(true)],["🔔","اختبر الصوت",()=>{unlockAudio();alertNewBooking();}]].map(([ic,l,f],i)=>(
+            {[["🚐",tt("تشاركية"),()=>setShowShared(true)],["🎯",tt("المهام"),()=>setShowMissions(true)],["🔥",tt("مناطق الطلب"),()=>setShowDemand(true)],["🔔",tt("اختبر الصوت"),()=>{unlockAudio();alertNewBooking();}]].map(([ic,l,f],i)=>(
               <button key={i} onClick={f} style={{ background:C.card,border:"none",boxShadow:"0 2px 14px rgba(0,0,0,0.07)",borderRadius:18,padding:"14px 4px",color:C.text,fontFamily:"inherit",fontWeight:800,fontSize:12,cursor:"pointer" }}><div style={{ fontSize:22,marginBottom:4 }}>{ic}</div>{l}</button>
             ))}
           </div>
@@ -1403,28 +1517,28 @@ export default function DriverDashboard({ user, onLogout }) {
               <DriverGPSMap driverLocation={driverLocation} passengerLocation={passengerLoc} destLocation={destLoc} mode="pickup" />
               <div style={{ margin:"10px 20px",background:C.card,borderRadius:"6px 22px 22px 22px",padding:16,border:`2px solid ${C.orange}` }}>
                 <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10 }}>
-                  <div style={{ fontWeight:800,fontSize:14,color:acceptedBooking.pickupArrivedAt?C.green:C.orange }}>{acceptedBooking.pickupArrivedAt?"✅ وصلت — الراكب يعلم بوصولك":"🚶 في طريقك للراكب"}</div>
-                  {eta&&<div style={{ background:`${C.orange}22`,borderRadius:20,padding:"4px 12px",fontSize:13,color:C.orange,fontWeight:700 }}>⏱ ~{eta} دق</div>}
+                  <div style={{ fontWeight:800,fontSize:14,color:acceptedBooking.pickupArrivedAt?C.green:C.orange }}>{acceptedBooking.pickupArrivedAt?tt("✅ وصلت — الراكب يعلم بوصولك"):tt("🚶 في طريقك للراكب")}</div>
+                  {eta&&<div style={{ background:`${C.orange}22`,borderRadius:20,padding:"4px 12px",fontSize:13,color:C.orange,fontWeight:700 }}>⏱ ~{eta}  {tt("دق")}</div>}
                 </div>
-                <div style={{ display:"flex",alignItems:"center",gap:10,fontSize:14,fontWeight:700,color:C.text,marginBottom:8 }}><Avatar src={acceptedBooking.passengerPhoto} name={acceptedBooking.passengerName||"راكب"} size={40} />{acceptedBooking.passengerName}</div>
+                <div style={{ display:"flex",alignItems:"center",gap:10,fontSize:14,fontWeight:700,color:C.text,marginBottom:8 }}><Avatar src={acceptedBooking.passengerPhoto} name={acceptedBooking.passengerName||tt("راكب")} size={40} />{acceptedBooking.passengerName}</div>
                 <div style={{ fontSize:12,color:C.textMuted,marginBottom:8 }}>📍 {acceptedBooking.originText}</div>
-                {distToTarget&&<div style={{ background:`${C.green}22`,borderRadius:10,padding:"6px 12px",fontSize:13,color:C.green,fontWeight:700,marginBottom:10,display:"inline-block" }}>{distToTarget<1?`${Math.round(distToTarget*1000)} م`:`${distToTarget.toFixed(1)} كم`} متبقية</div>}
-                <div style={{ fontSize:12,color:C.textMuted,marginBottom:6 }}>📞 رقم الراكب: <b style={{ color:C.green,direction:"ltr",display:"inline-block" }}>{acceptedBooking.passengerPhone}</b></div>
-                <div style={{ marginBottom:10 }}><PhoneButton phone={acceptedBooking.passengerPhone} label="اتصل بالراكب" /></div>
+                {distToTarget&&<div style={{ background:`${C.green}22`,borderRadius:10,padding:"6px 12px",fontSize:13,color:C.green,fontWeight:700,marginBottom:10,display:"inline-block" }}>{distToTarget<1?tt("{0} م", Math.round(distToTarget*1000)):tt("{0} كم", distToTarget.toFixed(1))}  {tt("متبقية")}</div>}
+                <div style={{ fontSize:12,color:C.textMuted,marginBottom:6 }}>{tt("📞 رقم الراكب:")} <b style={{ color:C.green,direction:"ltr",display:"inline-block" }}>{acceptedBooking.passengerPhone}</b></div>
+                <div style={{ marginBottom:10 }}><PhoneButton phone={acceptedBooking.passengerPhone} label={tt("اتصل بالراكب")} /></div>
                 {/* Chat */}
                 <button onClick={()=>setShowChat(true)} style={{ width:"100%",background:C.blueLight,border:`1px solid ${C.blue}44`,borderRadius:12,padding:"10px",color:C.blue,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:13,marginBottom:8,display:"flex",alignItems:"center",justifyContent:"center",gap:8 }}>
-                  <span style={{ fontSize:16 }}>💬</span> محادثة مع الراكب<ChatBadge n={chatAlert.unread} />
+                  <span style={{ fontSize:16 }}>💬</span>  {tt("محادثة مع الراكب")}<ChatBadge n={chatAlert.unread} />
                 </button>
                 <button onClick={()=>passengerLoc&&openNavigation(passengerLoc.lat,passengerLoc.lng)} style={{ width:"100%",background:`linear-gradient(135deg,#1c1a1d,#000000)`,border:"none",borderRadius:10,padding:"12px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:13,marginBottom:8,display:"flex",alignItems:"center",justifyContent:"center",gap:8 }}>
-                  <span style={{ fontSize:18 }}>🗺️</span> انطلق — Google Maps
+                  <span style={{ fontSize:18 }}>🗺️</span>  {tt("انطلق — Google Maps")}
                 </button>
                 <div style={{ display:"flex",gap:8 }}>
-                  <button onClick={()=>setShowReport(true)} style={{ flex:1,background:`${C.orange}22`,border:`1px solid ${C.orange}44`,borderRadius:10,padding:"11px",color:C.orange,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:12 }}>🚨 بلّغ</button>
+                  <button onClick={()=>setShowReport(true)} style={{ flex:1,background:`${C.orange}22`,border:`1px solid ${C.orange}44`,borderRadius:10,padding:"11px",color:C.orange,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:12 }}>{tt("🚨 بلّغ")}</button>
                   <button onClick={sendSOS} style={{ flex:1,background:C.redLight,border:`1px solid ${C.red}`,borderRadius:10,padding:"11px",color:C.red,fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:12 }}>🆘 SOS</button>
-                  <button onClick={finishRide} style={{ flex:1,background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:10,padding:"11px",color:C.red,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:12 }}>❌ إلغاء</button>
+                  <button onClick={finishRide} style={{ flex:1,background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:10,padding:"11px",color:C.red,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:12 }}>{tt("❌ إلغاء")}</button>
                   {!acceptedBooking.pickupArrivedAt
-                    ? <button onClick={markArrivedPickup} style={{ flex:2,background:`linear-gradient(135deg,${C.orange},#c2410c)`,border:"none",borderRadius:10,padding:"11px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:12 }}>📍 وصلت إلى الراكب</button>
-                    : <button onClick={()=>{ if(acceptedBooking?.rideCode||acceptedBooking?.hasRideCode) setShowCodeGate(true); else startRide(); }} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:10,padding:"11px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:12 }}>{(acceptedBooking?.rideCode||acceptedBooking?.hasRideCode)?"🔐 بدء الرحلة — رمز الراكب":"🚀 بدء الرحلة"}</button>}
+                    ? <button onClick={markArrivedPickup} style={{ flex:2,background:`linear-gradient(135deg,${C.orange},#c2410c)`,border:"none",borderRadius:10,padding:"11px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:12 }}>{tt("📍 وصلت إلى الراكب")}</button>
+                    : <button onClick={()=>{ if(acceptedBooking?.rideCode||acceptedBooking?.hasRideCode) setShowCodeGate(true); else startRide(); }} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:10,padding:"11px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:12 }}>{(acceptedBooking?.rideCode||acceptedBooking?.hasRideCode)?tt("🔐 بدء الرحلة — رمز الراكب"):tt("🚀 بدء الرحلة")}</button>}
                 </div>
               </div>
             </div>
@@ -1436,25 +1550,25 @@ export default function DriverDashboard({ user, onLogout }) {
               <DriverGPSMap driverLocation={driverLocation} passengerLocation={passengerLoc} destLocation={destLoc} mode="ride" />
               <div style={{ margin:"10px 20px",background:C.card,borderRadius:"6px 22px 22px 22px",padding:16,border:`2px solid ${C.green}` }}>
                 <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12 }}>
-                  <div style={{ fontWeight:800,fontSize:14,color:C.green }}>🚗 الرحلة جارية</div>
-                  {distToTarget&&<div style={{ background:`${C.blue}22`,borderRadius:20,padding:"4px 12px",fontSize:13,color:C.blue,fontWeight:700 }}>{distToTarget<1?`${Math.round(distToTarget*1000)} م`:`${distToTarget.toFixed(1)} كم`} للوجهة</div>}
+                  <div style={{ fontWeight:800,fontSize:14,color:C.green }}>{tt("🚗 الرحلة جارية")}</div>
+                  {distToTarget&&<div style={{ background:`${C.blue}22`,borderRadius:20,padding:"4px 12px",fontSize:13,color:C.blue,fontWeight:700 }}>{distToTarget<1?tt("{0} م", Math.round(distToTarget*1000)):tt("{0} كم", distToTarget.toFixed(1))}  {tt("للوجهة")}</div>}
                 </div>
                 <div style={{ fontSize:13,color:C.textMuted,marginBottom:12 }}>🏁 {acceptedBooking.destText}</div>
                 <div style={{ display:"flex",gap:8,marginBottom:12 }}>
-                  <div style={{ flex:1,background:`${C.green}22`,borderRadius:10,padding:"8px",textAlign:"center" }}><div style={{ fontSize:18,fontWeight:900,color:C.green }}>{acceptedBooking.price} دج</div><div style={{ fontSize:10,color:C.textMuted }}>السعر</div></div>
-                  <div style={{ flex:1,background:`${C.orange}22`,borderRadius:10,padding:"8px",textAlign:"center" }}><div style={{ fontSize:18,fontWeight:900,color:C.orange }}>🟢</div><div style={{ fontSize:10,color:C.textMuted }}>GPS نشط</div></div>
+                  <div style={{ flex:1,background:`${C.green}22`,borderRadius:10,padding:"8px",textAlign:"center" }}><div style={{ fontSize:18,fontWeight:900,color:C.green }}>{acceptedBooking.price}  {tt("دج")}</div><div style={{ fontSize:10,color:C.textMuted }}>{tt("السعر")}</div></div>
+                  <div style={{ flex:1,background:`${C.orange}22`,borderRadius:10,padding:"8px",textAlign:"center" }}><div style={{ fontSize:18,fontWeight:900,color:C.orange }}>🟢</div><div style={{ fontSize:10,color:C.textMuted }}>{tt("GPS نشط")}</div></div>
                 </div>
-                <div style={{ marginBottom:8 }}><PhoneButton phone={acceptedBooking.passengerPhone} label="اتصل بالراكب" /></div>
+                <div style={{ marginBottom:8 }}><PhoneButton phone={acceptedBooking.passengerPhone} label={tt("اتصل بالراكب")} /></div>
                 <button onClick={()=>setShowChat(true)} style={{ width:"100%",background:C.blueLight,border:`1px solid ${C.blue}44`,borderRadius:12,padding:"10px",color:C.blue,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:13,marginBottom:8,display:"flex",alignItems:"center",justifyContent:"center",gap:8 }}>
-                  <span style={{ fontSize:16 }}>💬</span> محادثة مع الراكب<ChatBadge n={chatAlert.unread} />
+                  <span style={{ fontSize:16 }}>💬</span>  {tt("محادثة مع الراكب")}<ChatBadge n={chatAlert.unread} />
                 </button>
                 <button onClick={()=>destLoc&&openNavigation(destLoc.lat,destLoc.lng)} style={{ width:"100%",background:`linear-gradient(135deg,#1c1a1d,#000000)`,border:"none",borderRadius:10,padding:"12px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:13,marginBottom:8,display:"flex",alignItems:"center",justifyContent:"center",gap:8 }}>
-                  <span style={{ fontSize:18 }}>🗺️</span> تتبع مسار الرحلة — Google Maps
+                  <span style={{ fontSize:18 }}>🗺️</span>  {tt("تتبع مسار الرحلة — Google Maps")}
                 </button>
                 <div style={{ display:"flex",gap:8 }}>
-                  <button onClick={()=>setShowReport(true)} style={{ flex:1,background:`${C.orange}22`,border:`1px solid ${C.orange}44`,borderRadius:10,padding:"11px",color:C.orange,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:12 }}>🚨 بلّغ</button>
+                  <button onClick={()=>setShowReport(true)} style={{ flex:1,background:`${C.orange}22`,border:`1px solid ${C.orange}44`,borderRadius:10,padding:"11px",color:C.orange,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:12 }}>{tt("🚨 بلّغ")}</button>
                   <button onClick={sendSOS} style={{ flex:1,background:C.redLight,border:`1px solid ${C.red}`,borderRadius:10,padding:"11px",color:C.red,fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:12 }}>🆘 SOS</button>
-                  <button onClick={completeTrip} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:12,padding:"13px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:14 }}>🏁 إنهاء الرحلة</button>
+                  <button onClick={completeTrip} style={{ flex:2,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:12,padding:"13px",color:"#fff",fontFamily:"inherit",fontWeight:800,cursor:"pointer",fontSize:14 }}>{tt("🏁 إنهاء الرحلة")}</button>
                 </div>
               </div>
             </div>
@@ -1463,45 +1577,41 @@ export default function DriverDashboard({ user, onLogout }) {
           {/* الطلبات */}
           {online&&bookings.length>0&&!acceptedBooking&&(
             <div style={{ padding:"14px 20px 0" }}>
-              <div style={{ fontWeight:800,fontSize:15,color:C.text,marginBottom:12 }}>🔔 طلبات جديدة ({bookings.length})</div>
+              <div style={{ fontWeight:800,fontSize:15,color:C.text,marginBottom:12 }}>{tt("🔔 طلبات جديدة (")}{bookings.length})</div>
               {[...bookings].sort((x,y)=>{ if(!driverLocation) return 0; const d=q=>q.originLat==null?1e9:getDistKm(driverLocation.lat,driverLocation.lng,q.originLat,q.originLng); return d(x)-d(y); }).map(r=>(
                 <div key={r.id} style={{ background:C.card,borderRadius:22,padding:16,marginBottom:14,border:"none",boxShadow:"0 6px 24px rgba(0,0,0,0.10)",animation:"sheetUp .4s cubic-bezier(.2,.8,.2,1) both" }}>
                   <div style={{ display:"flex",justifyContent:"space-between",marginBottom:10 }}>
                     <div style={{ display:"flex",alignItems:"center",gap:10 }}>
-                      <Avatar src={r.passengerPhoto} name={r.passengerName||"راكب"} size={44} />
+                      <Avatar src={r.passengerPhoto} name={r.passengerName||tt("راكب")} size={44} />
                     <div>
-                      <div style={{ fontWeight:700,fontSize:14,color:C.text }}>{r.passengerName||"راكب"}</div>
+                      <div style={{ fontWeight:700,fontSize:14,color:C.text }}>{r.passengerName||tt("راكب")}</div>
                           <div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>📍 {r.originText?.substring(0,30)}...</div>
                       <div style={{ fontSize:12,color:C.textMuted }}>🏁 {r.destText?.substring(0,30)}...</div>
 
                       <div style={{ fontSize:11,color:C.textMuted,marginTop:2 }}>
-                        📏 {r.distanceKm?.toFixed(1)} كم · 👥 {r.passengers||1} {r.passengers>1?"ركاب":"راكب"}
-                        {r.luggageWeight&&` · 🧳 ${r.luggageWeight==="less25"?"<25كغ":r.luggageWeight==="25to40"?"25-40كغ":">40كغ"}`}
+                        📏 {r.distanceKm?.toFixed(1)}  {tt("كم · 👥")} {r.passengers||1} {r.passengers>1?tt("ركاب"):tt("راكب")}
+                        {r.luggageWeight&&` · 🧳 ${r.luggageWeight==="less25"?"<25 kg":r.luggageWeight==="25to40"?"25-40 kg":">40 kg"}`}
                       </div>
                       {r.luggageDesc&&<div style={{ fontSize:11,color:C.textMuted }}>📦 {r.luggageDesc}</div>}
-                      <div style={{ fontSize:11,color:(r.originalPrice||r.price)>=calcPrice(r.distanceKm,r.rideType,r.trafficOn?r.durationMin:0,r.trafficOn?r.trafficRatio:1)?C.green:C.red,marginTop:3 }}>المعيار: {calcPrice(r.distanceKm,r.rideType,r.trafficOn?r.durationMin:0,r.trafficOn?r.trafficRatio:1)} دج {(r.originalPrice||r.price)>=calcPrice(r.distanceKm,r.rideType,r.trafficOn?r.durationMin:0,r.trafficOn?r.trafficRatio:1)?"✅":"⚠️"}</div>
+                      <div style={{ fontSize:11,color:(r.originalPrice||r.price)>=calcPrice(r.distanceKm,r.rideType,r.trafficOn?r.durationMin:0,r.trafficOn?r.trafficRatio:1)?C.green:C.red,marginTop:3 }}>{tt("المعيار:")} {calcPrice(r.distanceKm,r.rideType,r.trafficOn?r.durationMin:0,r.trafficOn?r.trafficRatio:1)}  {tt("دج")} {(r.originalPrice||r.price)>=calcPrice(r.distanceKm,r.rideType,r.trafficOn?r.durationMin:0,r.trafficOn?r.trafficRatio:1)?"✅":"⚠️"}</div>
                     </div>
                     </div>
                     <div style={{ textAlign:"left" }}>
-                      <div style={{ fontSize:22,fontWeight:900,color:C.orange }}>{r.price} دج</div>
-                      <div style={{ fontSize:11,color:C.textMuted }}>{r.distanceKm?.toFixed(1)} كم</div>
+                      <div style={{ fontSize:22,fontWeight:900,color:C.orange }}>{r.price}  {tt("دج")}</div>
+                      <div style={{ fontSize:11,color:C.textMuted }}>{r.distanceKm?.toFixed(1)}  {tt("كم")}</div>
                     </div>
                   </div>
                   {(()=>{
-                    if(!driverLocation||r.originLat==null) return <div style={{ background:C.bg,border:`1px dashed ${C.border}`,borderRadius:12,padding:"9px 14px",marginBottom:10,fontSize:12,color:C.textMuted,textAlign:"center" }}>📍 فعّل الموقع لمعرفة بُعد الراكب عنك</div>;
+                    if(!driverLocation||r.originLat==null) return <div style={{ background:C.bg,border:`1px dashed ${C.border}`,borderRadius:12,padding:"9px 14px",marginBottom:10,fontSize:12,color:C.textMuted,textAlign:"center" }}>{tt("📍 فعّل الموقع لمعرفة بُعد الراكب عنك")}</div>;
                     const dk=getDistKm(driverLocation.lat,driverLocation.lng,r.originLat,r.originLng);
-                    const txt=dk<1?`${Math.max(10,Math.round(dk*1000/10)*10)} متر`:`${dk.toFixed(1)} كم`;
+                    const txt=dk<1?tt("{0} متر", Math.max(10,Math.round(dk*1000/10)*10)):tt("{0} كم", dk.toFixed(1));
                     const col=dk<=2?C.green:dk>6?C.red:C.orange;
-                    return <div style={{ background:col+"1f",border:`1px solid ${col}66`,borderRadius:12,padding:"10px 14px",marginBottom:10,fontSize:14,fontWeight:900,color:col,textAlign:"center" }}>🧍 الراكب يبعد عنك مسافة {txt}<span style={{ fontSize:11,fontWeight:700,opacity:.85 }}> · ~{Math.max(1,Math.round(dk*3))} د بالسيارة</span></div>;
+                    return <div style={{ background:col+"1f",border:`1px solid ${col}66`,borderRadius:12,padding:"10px 14px",marginBottom:10,fontSize:14,fontWeight:900,color:col,textAlign:"center" }}>{tt("🧍 الراكب يبعد عنك مسافة")} {txt}<span style={{ fontSize:11,fontWeight:700,opacity:.85 }}> · ~{Math.max(1,Math.round(dk*3))}  {tt("د بالسيارة")}</span></div>;
                   })()}
-                  {r.passengerPhone&&<a href={`tel:${r.passengerPhone}`} style={{ display:"flex",alignItems:"center",gap:10,background:C.greenLight,border:`1px solid ${C.green}44`,borderRadius:12,padding:"10px 14px",marginBottom:10,textDecoration:"none" }}>
-                    <span style={{ fontSize:20 }}>📞</span>
-                    <div style={{ flex:1 }}><div style={{ fontSize:11,color:C.textMuted }}>رقم الراكب</div><div style={{ fontSize:15,fontWeight:900,color:C.green,direction:"ltr" }}>{r.passengerPhone}</div></div>
-                    <div style={{ background:C.green,borderRadius:8,padding:"5px 10px",fontSize:12,color:"#fff",fontWeight:700 }}>☎️</div>
-                  </a>}
+                  <DriverOfferBox lang={dl()} booking={r} uid={user.uid} data={data} C={C} mine={myOffers[r.id]} onSent={(id,exp)=>setMyOffers(p=>({...p,[id]:exp}))} />
                   <div style={{ display:"flex",gap:8 }}>
                     <button onClick={()=>rejectBooking(r.id)} style={{ flex:1,background:C.redLight,border:"none",borderRadius:14,padding:"14px",color:C.red,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14 }}>❌</button>
-                    <button onClick={()=>acceptBooking(r)} style={{ flex:3,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:900,cursor:"pointer",fontSize:15,boxShadow:`0 8px 18px ${C.green}55` }}>✅ قبول {r.price} دج</button>
+                    <button onClick={()=>acceptBooking(r)} style={{ flex:3,background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"14px",color:"#fff",fontFamily:"inherit",fontWeight:900,cursor:"pointer",fontSize:15,boxShadow:`0 8px 18px ${C.green}55` }}>{tt("✅ قبول")} {r.price}  {tt("دج")}</button>
                   </div>
                 </div>
               ))}
@@ -1511,16 +1621,17 @@ export default function DriverDashboard({ user, onLogout }) {
           {online&&bookings.length===0&&!acceptedBooking&&(
             <div style={{ margin:"16px 20px",background:C.card,borderRadius:"6px 24px 24px 24px",padding:32,border:`1px solid ${C.border}`,textAlign:"center" }}>
               <div style={{ fontSize:48,marginBottom:12 }}>🕐</div>
-              <div style={{ fontWeight:700,fontSize:16,color:C.text,marginBottom:8 }}>لا توجد طلبات حالياً</div>
-              <div style={{ fontSize:13,color:C.textMuted }}>انتظر... ستصلك طلبات قريباً</div>
+              <div style={{ fontWeight:700,fontSize:16,color:C.text,marginBottom:8 }}>{tt("لا توجد طلبات حالياً")}</div>
+              <div style={{ fontSize:13,color:C.textMuted }}>{tt("انتظر... ستصلك طلبات قريباً")}</div>
             </div>
           )}
 
           {!online&&(
             <div style={{ margin:"16px 20px",background:C.card,borderRadius:"6px 24px 24px 24px",padding:32,border:`1px solid ${C.border}`,textAlign:"center" }}>
               <div style={{ fontSize:56,marginBottom:16 }}>😴</div>
-              <div style={{ fontWeight:700,fontSize:18,color:C.text,marginBottom:8 }}>أنت غير متصل</div>
-              <button onClick={toggleOnline} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"14px 40px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:15,cursor:"pointer" }}>🟢 تفعيل الاتصال</button>
+              <div style={{ fontWeight:700,fontSize:18,color:C.text,marginBottom:8 }}>{tt("أنت غير متصل")}</div>
+              <div style={{ fontSize:12,color:C.textMuted,marginBottom:12,maxWidth:280,marginInline:"auto",lineHeight:1.6 }}>{tt("لا نتتبع موقعك وأنت غير متصل. يبدأ التتبع عند الضغط على «الاتصال» ويتوقف فور الخروج.")}</div>
+              <button onClick={toggleOnline} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"14px 40px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:15,cursor:"pointer" }}>{tt("🟢 تفعيل الاتصال")}</button>
             </div>
           )}
         </>)}
@@ -1531,59 +1642,70 @@ export default function DriverDashboard({ user, onLogout }) {
               <div style={{ width:80,height:80,borderRadius:"50%",background:`linear-gradient(135deg,${C.orange},${C.orangeDark})`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:36,margin:"0 auto 16px",border:`4px solid ${C.border}`,overflow:"hidden" }}>
                 {data?.selfieUrl?<img src={data.selfieUrl} alt="av" style={{ width:"100%",height:"100%",objectFit:"cover" }} />:"👨‍✈️"}
               </div>
-              <div style={{ fontWeight:900,fontSize:20,color:C.text,marginBottom:4 }}>{data?.name||"سائق"}</div>
+              <div style={{ fontWeight:900,fontSize:20,color:C.text,marginBottom:4 }}>{data?.name||tt("سائق")}</div>
               <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>{data?.email||user?.email}</div>
               <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>🚗 {data?.carBrand} {data?.carModel} {data?.carYear} · {data?.carColor}</div>
               <div style={{ fontSize:13,color:C.textMuted,marginBottom:4 }}>📍 {data?.wilaya}</div>
               {data?.plateNumber&&<div style={{ fontSize:13,color:C.textLight,direction:"ltr",marginBottom:8 }}>🔢 {data.plateNumber}</div>}
               <div style={{ display:"flex",gap:8,justifyContent:"center",flexWrap:"wrap" }}>
-                <div style={{ background:C.greenLight,color:C.green,padding:"5px 14px",borderRadius:20,fontSize:12,fontWeight:700 }}>✅ معتمد</div>
-                <div style={{ background:C.yellowLight,color:C.yellow,padding:"5px 14px",borderRadius:20,fontSize:12,fontWeight:700 }}>⭐ {data?.rating||"جديد"}</div>
-                <div style={{ background:C.goldLight,color:C.gold,padding:"5px 14px",borderRadius:20,fontSize:12,fontWeight:700 }}>🏆 {data?.totalRides||0} رحلة</div>
+                <div style={{ background:C.greenLight,color:C.green,padding:"5px 14px",borderRadius:20,fontSize:12,fontWeight:700 }}>{tt("✅ معتمد")}</div>
+                <div style={{ background:C.yellowLight,color:C.yellow,padding:"5px 14px",borderRadius:20,fontSize:12,fontWeight:700 }}>⭐ {data?.rating||tt("جديد")}</div>
+                <div style={{ background:C.goldLight,color:C.gold,padding:"5px 14px",borderRadius:20,fontSize:12,fontWeight:700 }}>🏆 {data?.totalRides||0}  {tt("رحلة")}</div>
               </div>
             </div>
 
             <div style={{ display:"flex",flexDirection:"column",gap:10 }}>
-              <button onClick={()=>setShowWallet(true)} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:16,padding:"16px 20px",color:"#fff",fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
+              <Collapsible C={C} icon="💰" title={tt("المال والاشتراك")} defaultOpen>
+              <button onClick={()=>setShowWallet(true)} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:16,padding:"16px 20px",color:"#fff",fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"start" }}>
                 <span style={{ fontSize:22 }}>💰</span>
-                <div style={{ flex:1 }}><div style={{ fontWeight:800 }}>المحفظة والإحالة</div><div style={{ fontSize:12,opacity:0.85,marginTop:2 }}>⭐ {data?.points||0} نقطة · شارك كودك واكسب المزيد</div></div>
-                <span>←</span>
+                <div style={{ flex:1 }}><div style={{ fontWeight:800 }}>{tt("المحفظة والإحالة")}</div><div style={{ fontSize:12,opacity:0.85,marginTop:2 }}>⭐ {data?.points||0}  {tt("نقطة · شارك كودك واكسب المزيد")}</div></div>
+                <span>{arrow()}</span>
               </button>
-              <button onClick={()=>setShowSubscription(true)} style={{ background:`linear-gradient(135deg,${C.goldLight},#fde8eb)`,border:`1px solid ${C.gold}44`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
+              <button onClick={()=>setShowSubscription(true)} style={{ background:`linear-gradient(135deg,${C.goldLight},#fde8eb)`,border:`1px solid ${C.gold}44`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"start" }}>
                 <span style={{ fontSize:22 }}>💳</span>
-                <div style={{ flex:1 }}><div style={{ fontWeight:700, color:C.gold }}>الاشتراكات والعروض</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>🎁 مجاني حالياً خلال فترة الإطلاق</div></div>
-                <span style={{ color:C.textMuted }}>←</span>
+                <div style={{ flex:1 }}><div style={{ fontWeight:700, color:C.gold }}>{tt("الاشتراكات والعروض")}</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>{tt("🎁 مجاني حالياً خلال فترة الإطلاق")}</div></div>
+                <span style={{ color:C.textMuted }}>{arrow()}</span>
               </button>
-              <button onClick={()=>setShowEarnings(true)} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
+              <button onClick={()=>setShowEarnings(true)} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"start" }}>
                 <span style={{ fontSize:22 }}>📊</span>
-                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>الإيرادات والرحلات</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>إحصاءات مفصلة بالفترات</div></div>
-                <span style={{ color:C.textMuted }}>←</span>
+                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>{tt("الإيرادات والرحلات")}</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>{tt("إحصاءات مفصلة بالفترات")}</div></div>
+                <span style={{ color:C.textMuted }}>{arrow()}</span>
               </button>
-              <button onClick={()=>setShowChangeVehicle(true)} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
+              </Collapsible>
+              <Collapsible C={C} icon="⚙️" title={tt("حسابي")}>
+              <button onClick={()=>setShowChangeVehicle(true)} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"start" }}>
                 <span style={{ fontSize:22 }}>🚗</span>
-                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>تغيير السيارة</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>تحديث بيانات سيارتك</div></div>
-                <span style={{ color:C.textMuted }}>←</span>
+                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>{tt("تغيير السيارة")}</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>{tt("تحديث بيانات سيارتك")}</div></div>
+                <span style={{ color:C.textMuted }}>{arrow()}</span>
               </button>
-              <button onClick={()=>setShowReset(true)} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"right" }}>
+              <button onClick={()=>setShowReset(true)} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",gap:12,textAlign:"start" }}>
                 <span style={{ fontSize:22 }}>🔐</span>
-                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>تغيير / استرجاع كلمة المرور</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>إرسال رابط الاسترجاع لبريدك</div></div>
-                <span style={{ color:C.textMuted }}>←</span>
+                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>{tt("تغيير / استرجاع كلمة المرور")}</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>{tt("إرسال رابط الاسترجاع لبريدك")}</div></div>
+                <span style={{ color:C.textMuted }}>{arrow()}</span>
               </button>
-              <button onClick={onLogout} style={{ background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:16,padding:16,color:C.red,fontFamily:"inherit",fontWeight:800,fontSize:15,cursor:"pointer" }}>🚪 تسجيل الخروج</button>
-              <LegalLinks lang="ar" dark={false} />
+              </Collapsible>
+              <Collapsible C={C} icon="🛟" title={tt("المساعدة والدعم")}>
+                <SupportItems C={C} lang={dl()} role="driver" uid={user?.uid} />
+              </Collapsible>
+              {onSwitchRole&&<button onClick={()=>onSwitchRole("passenger")} style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"16px 20px",color:C.text,fontFamily:"inherit",fontWeight:700,cursor:"pointer",textAlign:"start",display:"flex",alignItems:"center",gap:14 }}>
+                <span style={{ fontSize:22 }}>🧍</span>
+                <div style={{ flex:1 }}><div style={{ fontWeight:700 }}>{tt("التبديل إلى حساب الراكب")}</div><div style={{ fontSize:12,color:C.textMuted,marginTop:2 }}>{tt("نفس الحساب ونفس المحفظة")}</div></div>
+                <span style={{ color:C.textMuted }}>{arrow()}</span>
+              </button>}
+              <button onClick={onLogout} style={{ background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:16,padding:16,color:C.red,fontFamily:"inherit",fontWeight:800,fontSize:15,cursor:"pointer" }}>{tt("🚪 تسجيل الخروج")}</button>
+              <div style={{ background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:"12px 16px",display:"flex",alignItems:"center",gap:10 }}>
+                <span style={{ fontSize:20 }}>🌐</span>
+                <div style={{ flex:1,fontWeight:700,color:C.text,fontSize:14 }}>{tt("اللغة")}</div>
+                {[["ar","العربية"],["fr","Français"],["en","English"]].map(([c,n])=><button key={c} onClick={()=>{ if(c===dl()) return; if(setLang) setLang(c); setTimeout(()=>window.location.reload(),150); }} style={{ background:dl()===c?C.green:C.bg,color:dl()===c?"#fff":C.text,border:`1px solid ${dl()===c?C.green:C.border}`,borderRadius:10,padding:"6px 10px",fontFamily:"inherit",fontWeight:700,fontSize:12,cursor:"pointer" }}>{n}</button>)}
+              </div>
+              <LegalLinks lang={dl()} dark={false} />
             </div>
           </div>
         )}
       </div>
 
-      <div style={{ position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:430,background:C.card,borderTop:`1px solid ${C.border}`,display:"flex",padding:"8px 0 20px",zIndex:100 }}>
-        {[{id:"home",label:"الرئيسية",icon:"🏠"},{id:"profile",label:"حسابي",icon:"👤"}].map(t=>(
-          <button key={t.id} onClick={()=>setTab(t.id)} style={{ flex:1,background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:4,padding:"8px 0" }}>
-            <div style={{ fontSize:22,opacity:tab===t.id?1:0.4 }}>{t.icon}</div>
-            <div style={{ fontSize:10,color:tab===t.id?C.green:C.textLight,fontWeight:tab===t.id?700:400 }}>{t.label}</div>
-          </button>
-        ))}
-      </div>
+      <BottomNav C={C} lang={dl()} labels={[tt("الرئيسية"),tt("الأرباح"),tt("المحفظة"),tt("حسابي")]} icons={[0,4,2,3]} active={tab==="profile"?3:0}
+        onTab={i=>{ if(i===0) setTab("home"); else if(i===1) setShowEarnings(true); else if(i===2) setShowWallet(true); else setTab("profile"); }} />
       <style>{`@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap'); @keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}} @keyframes spin{to{transform:rotate(360deg)}}`}</style>
     </div>
   );
