@@ -5,7 +5,7 @@ import { db, requestNotificationPermission, onForegroundMessage } from "./fireba
 import { Collapsible, SupportItems } from "./Support";
 import { useSingleSession, KickedScreen } from "./DeviceGuard";
 import { unlockSound, playAlert, playPing } from "./Sound";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions, httpsCallable } from "./CallWrap";
 import { ShareButton, TierProgress } from "./ReferralShare";
 import { Avatar } from "./ProfilePhoto";
 import { RideCodeGate, TagPicker } from "./TripKit";
@@ -195,7 +195,7 @@ function DriverPinChange({ uid, phone, currentPin, onClose }) {
     if(newPin!==newPinConfirm){ setError(tt("الكودان غير متطابقان")); return; }
     setLoading(true); setError("");
     try { await httpsCallable(cloudFunctions,"setPin")({ pin:newPin, ...(viaOld?{ oldPin }:{}) }); setDone(true); }
-    catch(e){ setError(/الحالية|غير صحيحة|قفل/.test(e?.message||"")?tt("كلمة المرور الحالية غير صحيحة"):tt("تعذر الحفظ، حاول مجدداً")); }
+    catch(e){ setError(/الحالية|غير صحيحة|قفل|actuel|current|incorrect/i.test(e?.message||"")?tt("كلمة المرور الحالية غير صحيحة"):tt("تعذر الحفظ، حاول مجدداً")); }
     setLoading(false);
   };
 
