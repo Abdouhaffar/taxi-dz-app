@@ -2,7 +2,7 @@
 // كل العمليات تمر من دوال الخادم (walletEnsure / walletLookup / walletTransfer) — العميل لا يكتب في المحفظة.
 import { useState, useEffect, useRef } from "react";
 import { doc, onSnapshot, collection, query, orderBy, limit } from "firebase/firestore";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions, httpsCallable } from "./CallWrap";
 import { db } from "./firebase";
 import { normNo, validNo, fmtNo, imgToB64 } from "./WalletUtil";
 import WILAYAS from "./wilayas.json";
