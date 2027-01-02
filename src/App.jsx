@@ -23,6 +23,7 @@ import {
   onSnapshot, updateDoc, getDocs, query, where, orderBy, limit, increment
 } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "./CallWrap";
+import { MAPS_LANG } from "./DriverI18n";
 
 // Cloud Functions منشورة على europe-west1 — غيّر المنطقة إذا نشرت في مكان آخر
 const cloudFunctions = getFunctions(undefined, "europe-west1");
@@ -2166,7 +2167,7 @@ function PassengerApp({ onLogout, user, lang, setLang, onSwitchRole }) {
 
 // ===== MAIN =====
 export default function App() {
-  const mapsResult = useJsApiLoader({ googleMapsApiKey: process.env.REACT_APP_GOOGLE_MAPS_KEY || "", libraries: LIBRARIES, language: "ar", region: "DZ" });
+  const mapsResult = useJsApiLoader({ googleMapsApiKey: process.env.REACT_APP_GOOGLE_MAPS_KEY || "", libraries: LIBRARIES, language: MAPS_LANG, region: "DZ" });
   const isLoaded = mapsResult.isLoaded;
   const loadError = mapsResult.loadError;
   const[screen,setScreen]=useState("welcome");
