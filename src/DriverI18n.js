@@ -6,10 +6,14 @@ const initial = () => {
   try {
     const s = localStorage.getItem("taxidz_lang");
     if (s === "ar" || s === "fr" || s === "en") return s;
+    const langs = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "ar"]);
+    for (const l of langs) { const c = String(l).slice(0, 2).toLowerCase(); if (c === "ar" || c === "fr" || c === "en") return c; }
   } catch (e) {}
   return "ar";
 };
 let LANG = initial();
+// Google Maps can only be loaded once per page with ONE set of options, so the map language is fixed at startup.
+export const MAPS_LANG = LANG;
 
 export const setDL = (l) => { if (l === "ar" || l === "fr" || l === "en") LANG = l; };
 export const dl = () => LANG;
