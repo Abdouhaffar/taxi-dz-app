@@ -7,6 +7,9 @@ import { doc, setDoc, updateDoc, onSnapshot, serverTimestamp } from "firebase/fi
 import { db } from "./firebase";
 
 const K = { get dark(){return C.dark;}, get red(){return C.green;}, get ok(){return C.ok;}, get okBg(){return C.okLight;}, get muted(){return C.textMuted;}, get line(){return C.border;}, get soft(){return C.soft;}, get warn(){return "#d98a00";} };
+import { MAPS_LANG } from "./DriverI18n";
+const TL = () => { try { const l = localStorage.getItem("taxidz_lang"); if (l === "ar" || l === "fr" || l === "en") return l; const n = String((navigator.languages && navigator.languages[0]) || navigator.language || "ar").slice(0, 2).toLowerCase(); return n === "fr" || n === "en" ? n : "ar"; } catch (e) { return "ar"; } };
+const D = (ar, fr, en) => (TL() === "fr" ? fr : TL() === "en" ? en : ar);
 const FONT = "'IBM Plex Sans Arabic',Cairo,sans-serif";
 
 // ================= رمز الركوب =================
@@ -21,28 +24,28 @@ export function RideCodeGate({ code, verify, passengerName, onOk, onCancel, onSk
     if (verify) { // تحقق من جهة الخادم
       setBusy(true);
       try { await verify(v); }
-      catch (e) { setBusy(false); setV(""); setErr(e?.code === "functions/resource-exhausted" ? "محاولات كثيرة — انتظر بضع دقائق أو اطلب الرمز من الراكب" : e?.code === "functions/permission-denied" ? "الرمز غير صحيح، اطلب الرمز من الراكب" : "تعذر التحقق، تأكد من الاتصال وحاول مجدداً"); }
+      catch (e) { setBusy(false); setV(""); setErr(e?.code === "functions/resource-exhausted" ? D("محاولات كثيرة — انتظر بضع دقائق أو اطلب الرمز من الراكب","Trop de tentatives — patientez quelques minutes ou demandez le code au passager","Too many attempts — wait a few minutes or ask the rider for the code") : e?.code === "functions/permission-denied" ? D("الرمز غير صحيح، اطلب الرمز من الراكب","Code incorrect, demandez-le au passager","Wrong code, ask the rider for it") : D("تعذر التحقق، تأكد من الاتصال وحاول مجدداً","Vérification impossible, vérifiez la connexion et réessayez","Couldn't verify, check your connection and try again")); }
       return;
     }
     if (v === code) return onOk();
     const f = fails + 1; setFails(f); setV("");
-    setErr(f >= 5 ? "محاولات كثيرة — اطلب من الراكب رمزاً صحيحاً أو أبلغ الدعم" : "الرمز غير صحيح، اطلب الرمز من الراكب");
+    setErr(f >= 5 ? D("محاولات كثيرة — اطلب من الراكب رمزاً صحيحاً أو أبلغ الدعم","Trop de tentatives — demandez le bon code au passager ou contactez le support","Too many attempts — ask the rider for the right code or contact support") : D("الرمز غير صحيح، اطلب الرمز من الراكب","Code incorrect, demandez-le au passager","Wrong code, ask the rider for it"));
   };
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 3000, background: "rgba(0,0,0,.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, fontFamily: FONT, direction: "rtl" }}>
+    <div style={{ position: "fixed", inset: 0, zIndex: 3000, background: "rgba(0,0,0,.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, fontFamily: FONT, direction: TL() === "ar" ? "rtl" : "ltr" }}>
       <div style={{ background: C.card, borderRadius: 24, padding: 26, width: "100%", maxWidth: 360, textAlign: "center" }}>
         <div style={{ fontSize: 40 }}>🔐</div>
-        <div style={{ fontWeight: 900, fontSize: 19, color: K.dark, margin: "6px 0 4px" }}>رمز تأكيد الركوب</div>
-        <div style={{ fontSize: 13, color: K.muted, marginBottom: 16 }}>اطلب من {passengerName || "الراكب"} الرمز المكوّن من 4 أرقام</div>
+        <div style={{ fontWeight: 900, fontSize: 19, color: K.dark, margin: "6px 0 4px" }}>{D("رمز تأكيد الركوب","Code de confirmation de la course","Ride confirmation code")}</div>
+        <div style={{ fontSize: 13, color: K.muted, marginBottom: 16 }}>{D("اطلب من","Demandez à","Ask")} {passengerName || D("الراكب","le passager","the rider")} {D("الرمز المكوّن من 4 أرقام","le code à 4 chiffres","for the 4-digit code")}</div>
         <input autoFocus inputMode="numeric" maxLength={4} value={v} onChange={(e) => { setV(e.target.value.replace(/\D/g, "").slice(0, 4)); setErr(""); }}
           onKeyDown={(e) => e.key === "Enter" && v.length === 4 && submit()}
           style={{ width: "100%", textAlign: "center", letterSpacing: 14, fontSize: 34, fontWeight: 900, border: `2px solid ${err ? K.red : K.line}`, borderRadius: 16, padding: "12px 0", outline: "none", fontFamily: "inherit", direction: "ltr" }} />
         {err && <div style={{ color: K.red, fontSize: 12, marginTop: 8 }}>{err}</div>}
         <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
-          <button onClick={onCancel} style={{ flex: 1, background: K.soft, border: "none", borderRadius: 14, padding: 14, fontFamily: "inherit", fontWeight: 700, cursor: "pointer" }}>رجوع</button>
-          <button onClick={submit} disabled={v.length !== 4 || fails >= 5 || busy} style={{ flex: 2, background: v.length === 4 && fails < 5 ? K.dark : "#ccc", color: "#fff", border: "none", borderRadius: 14, padding: 14, fontFamily: "inherit", fontWeight: 800, cursor: "pointer" }}>تأكيد وبدء الرحلة</button>
+          <button onClick={onCancel} style={{ flex: 1, background: K.soft, border: "none", borderRadius: 14, padding: 14, fontFamily: "inherit", fontWeight: 700, cursor: "pointer" }}>{D("رجوع","Retour","Back")}</button>
+          <button onClick={submit} disabled={v.length !== 4 || fails >= 5 || busy} style={{ flex: 2, background: v.length === 4 && fails < 5 ? K.dark : "#ccc", color: "#fff", border: "none", borderRadius: 14, padding: 14, fontFamily: "inherit", fontWeight: 800, cursor: "pointer" }}>{D("تأكيد وبدء الرحلة","Confirmer et démarrer","Confirm & start trip")}</button>
         </div>
-        {onSkip && <button onClick={onSkip} style={{ marginTop: 12, background: "none", border: "none", color: K.muted, textDecoration: "underline", fontFamily: "inherit", fontSize: 13, cursor: "pointer" }}>تخطي الرمز وبدء الرحلة</button>}
+        {onSkip && <button onClick={onSkip} style={{ marginTop: 12, background: "none", border: "none", color: K.muted, textDecoration: "underline", fontFamily: "inherit", fontSize: 13, cursor: "pointer" }}>{D("تخطي الرمز وبدء الرحلة","Passer le code et démarrer","Skip code & start trip")}</button>}
       </div>
     </div>
   );
@@ -164,24 +167,24 @@ export function ShareTripSheet({ link, passengerName, contacts = [], onSaveConta
 const dist = (a, b) => { const R = 6371, r = Math.PI / 180, dl = (b.lat - a.lat) * r, dn = (b.lng - a.lng) * r; const x = Math.sin(dl / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dn / 2) ** 2; return 2 * R * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x)); };
 
 export function TrackPage({ token }) {
-  const { isLoaded } = useJsApiLoader({ googleMapsApiKey: process.env.REACT_APP_GOOGLE_MAPS_KEY || "", libraries: ["places"], language: "ar", region: "DZ" });
+  const { isLoaded } = useJsApiLoader({ googleMapsApiKey: process.env.REACT_APP_GOOGLE_MAPS_KEY || "", libraries: ["places"], language: MAPS_LANG, region: "DZ" });
   const [s, setS] = useState(undefined);
   const mapRef = useRef(null);
   useEffect(() => onSnapshot(doc(db, "shares", token), (d) => setS(d.exists() ? d.data() : null), () => setS(null)), [token]);
 
-  if (s === undefined) return <Shell><div style={{ textAlign: "center", padding: 60, color: K.muted }}>⏳ جارٍ التحميل…</div></Shell>;
-  if (s === null) return <Shell><div style={{ textAlign: "center", padding: 60, color: K.muted }}>الرابط غير صالح أو منتهي</div></Shell>;
+  if (s === undefined) return <Shell><div style={{ textAlign: "center", padding: 60, color: K.muted }}>⏳ {D("جارٍ التحميل…","Chargement…","Loading…")}</div></Shell>;
+  if (s === null) return <Shell><div style={{ textAlign: "center", padding: 60, color: K.muted }}>{D("الرابط غير صالح أو منتهي","Lien invalide ou expiré","Invalid or expired link")}</div></Shell>;
 
   const target = s.phase === "ride" ? s.dest : s.origin;
   const km = s.driverLocation && target ? dist(s.driverLocation, target) : null;
   const eta = km !== null ? Math.max(1, Math.round(km / 0.5)) : null;
-  const status = s.ended ? { t: "انتهت الرحلة ✅", c: K.ok } : s.phase === "ride" ? { t: "الرحلة جارية", c: "#1e6fd9" } : { t: "السائق في الطريق إلى الراكب", c: "#d98a00" };
+  const status = s.ended ? { t: D("انتهت الرحلة ✅","Course terminée ✅","Trip finished ✅"), c: K.ok } : s.phase === "ride" ? { t: D("الرحلة جارية","Course en cours","Trip in progress"), c: "#1e6fd9" } : { t: D("السائق في الطريق إلى الراكب","Le chauffeur est en route vers le passager","Driver is heading to the rider"), c: "#d98a00" };
   return (
     <Shell>
       <div style={{ padding: "16px 18px 6px" }}>
-        <div style={{ fontWeight: 900, fontSize: 20, color: K.dark }}>تتبع رحلة {s.passengerName}</div>
+        <div style={{ fontWeight: 900, fontSize: 20, color: K.dark }}>{D("تتبع رحلة","Suivi du trajet de","Tracking trip of")} {s.passengerName}</div>
         <div style={{ display: "inline-block", marginTop: 8, background: status.c + "1f", color: status.c, fontWeight: 800, fontSize: 13, borderRadius: 20, padding: "5px 14px" }}>{status.t}</div>
-        {!s.ended && eta !== null && <span style={{ marginInlineStart: 10, fontSize: 13, color: K.dark, fontWeight: 700 }}>⏱ ~{eta} د · {km.toFixed(1)} كم</span>}
+        {!s.ended && eta !== null && <span style={{ marginInlineStart: 10, fontSize: 13, color: K.dark, fontWeight: 700 }}>⏱ ~{eta} min · {km.toFixed(1)} km</span>}
       </div>
       <div style={{ margin: "10px 14px", borderRadius: 18, overflow: "hidden", border: `1px solid ${K.line}`, height: "46vh", background: K.soft }}>
         {isLoaded ? (
@@ -191,16 +194,16 @@ export function TrackPage({ token }) {
             {s.dest && <Marker position={s.dest} label="B" />}
             {s.driverLocation && <Marker position={s.driverLocation} icon={{ path: window.google.maps.SymbolPath.CIRCLE, scale: 10, fillColor: C.green, fillOpacity: 1, strokeColor: "#fff", strokeWeight: 3 }} />}
           </GoogleMap>
-        ) : <div style={{ padding: 40, textAlign: "center", color: K.muted }}>جارٍ تحميل الخريطة…</div>}
+        ) : <div style={{ padding: 40, textAlign: "center", color: K.muted }}>{D("جارٍ تحميل الخريطة…","Chargement de la carte…","Loading map…")}</div>}
       </div>
       <div style={{ margin: "0 14px 14px", background: K.soft, borderRadius: 18, padding: 16, fontSize: 13, lineHeight: 1.9 }}>
         <div>🚕 <b>{s.driverName}</b> — {s.carBrand} {s.carModel} {s.carColor}</div>
-        {s.plate && <div>🔢 اللوحة: <b style={{ direction: "ltr", display: "inline-block" }}>{s.plate}</b></div>}
-        <div>📍 من: {s.originText}</div>
-        <div>🏁 إلى: {s.destText}</div>
-        <div style={{ color: K.muted, fontSize: 11, marginTop: 6 }}>يتحدث الموقع تلقائياً · AL-BURAQ</div>
+        {s.plate && <div>🔢 {D("اللوحة","Plaque","Plate")}: <b style={{ direction: "ltr", display: "inline-block" }}>{s.plate}</b></div>}
+        <div>📍 {D("من","De","From")}: {s.originText}</div>
+        <div>🏁 {D("إلى","À","To")}: {s.destText}</div>
+        <div style={{ color: K.muted, fontSize: 11, marginTop: 6 }}>{D("يتحدث الموقع تلقائياً","Position mise à jour automatiquement","Location updates automatically")} · AL-BURAQ</div>
       </div>
     </Shell>
   );
 }
-const Shell = ({ children }) => <div style={{ minHeight: "100vh", background: C.card, fontFamily: FONT, direction: "rtl", maxWidth: 520, margin: "0 auto" }}>{children}</div>;
+const Shell = ({ children }) => <div style={{ minHeight: "100vh", background: C.card, fontFamily: FONT, direction: TL() === "ar" ? "rtl" : "ltr", maxWidth: 520, margin: "0 auto" }}>{children}</div>;
