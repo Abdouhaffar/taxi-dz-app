@@ -19,7 +19,7 @@ import { DriverOfferBox, FounderBadge, BottomNav } from "./Offers";
 import { useChatAlert, ChatBadge, ChatToast, PhoneButton } from "./ChatNotify";
 import { useAccountBlock, AccountBlockedScreen } from "./AccountGuard";
 import { EarningsPro, MissionsScreen, DemandMap } from "./DriverFinance";
-import { setDL, dl, dir, tt, dv, arrow, loc } from "./DriverI18n";
+import { setDL, dl, dir, tt, dv, arrow, loc, MAPS_LANG } from "./DriverI18n";
 
 const cloudFunctions = getFunctions(undefined, "europe-west1");
 
@@ -1056,7 +1056,7 @@ function DriverWalletScreen({ uid, driverData, onBack, onOpenEarnings }) {
 export default function DriverDashboard({ user, onLogout, onSwitchRole, lang: langProp, setLang }) {
   if(langProp) setDL(langProp);
   usePricing();
-  const {isLoaded}=useJsApiLoader({googleMapsApiKey:process.env.REACT_APP_GOOGLE_MAPS_KEY||"",libraries:LIBRARIES,language:dl(),region:"DZ"});
+  const {isLoaded}=useJsApiLoader({googleMapsApiKey:process.env.REACT_APP_GOOGLE_MAPS_KEY||"",libraries:LIBRARIES,language:MAPS_LANG,region:"DZ"});
   const {status,data,loading}=useDriverStatus(user?.uid);
   const regions=useRegions();
   const regionOff=!!(regions.restrict&&codeOfLabel(data?.wilaya)&&!isEnabled(regions,codeOfLabel(data?.wilaya)));
@@ -1163,7 +1163,7 @@ export default function DriverDashboard({ user, onLogout, onSwitchRole, lang: la
       });
     };
     goOnline();
-    return()=>{ if(user?.uid) setDoc(doc(db,"drivers",user.uid),{isOnline:false},{merge:true}).catch(()=>{}); };
+    return()=>{ if(user?.uid){ setDoc(doc(db,"drivers",user.uid),{isOnline:false,location:null},{merge:true}).catch(()=>{}); deleteDoc(doc(db,"driver_locs",user.uid)).catch(()=>{}); } };
   },[status,user?.uid,regionOff]);
 
   // استعادة الرحلة الجارية إذا كانت موجودة (مثلاً بعد الرجوع من تطبيق خرائط خارجي أدى لإغلاق التطبيق)
@@ -1209,6 +1209,24 @@ export default function DriverDashboard({ user, onLogout, onSwitchRole, lang: la
       setDoc(doc(db,"drivers",user.uid),{location:loc,isOnline:true},{merge:true}).catch(()=>{});
     },()=>{},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
     return()=>navigator.geolocation.clearWatch(w);
+  },[online,user?.uid,!!acceptedBooking]); // eslint-disable-line react-hooks/exhaustive-deps
+  // الخصوصية: يُتتبَّع السائق فقط أثناء عمله. إن بقي التطبيق في الخلفية 10 دقائق بلا رحلة → نوقف الاتصال والتتبع تلقائياً
+  const bgTimerRef=useRef(null);
+  useEffect(()=>{
+    if(!online||!user?.uid) return;
+    const onVis=()=>{
+      if(document.visibilityState==="hidden"){
+        if(acceptedBooking) return;
+        clearTimeout(bgTimerRef.current);
+        bgTimerRef.current=setTimeout(()=>{
+          setOnline(false);
+          setDoc(doc(db,"drivers",user.uid),{isOnline:false,location:null},{merge:true}).catch(()=>{});
+          deleteDoc(doc(db,"driver_locs",user.uid)).catch(()=>{});
+        },10*60*1000);
+      } else { clearTimeout(bgTimerRef.current); }
+    };
+    document.addEventListener("visibilitychange",onVis);
+    return()=>{ document.removeEventListener("visibilitychange",onVis); clearTimeout(bgTimerRef.current); };
   },[online,user?.uid,!!acceptedBooking]); // eslint-disable-line react-hooks/exhaustive-deps
   // علامة "مشغول": السائق في رحلة فلا تصله طلبات جديدة (الرحلات التشاركية مستثناة)
   const busyFlagRef=useRef(false);
@@ -1470,7 +1488,7 @@ export default function DriverDashboard({ user, onLogout, onSwitchRole, lang: la
           </div>
         </div>
         {online&&<div style={{ background:C.greenLight,border:`1px solid ${C.green}44`,borderRadius:14,padding:"10px 14px",fontSize:13,color:C.green,fontWeight:800,display:"flex",alignItems:"center",gap:8 }}>
-          <span style={{ width:8,height:8,borderRadius:"50%",background:C.green,display:"inline-block",animation:"pulse 2s infinite" }} />{tt("🟢 متصل ·")} {bookings.length}  {tt("طلب")}
+          <span style={{ width:8,height:8,borderRadius:"50%",background:C.green,display:"inline-block",animation:"pulse 2s infinite" }} />{tt("🟢 متصل ·")} {bookings.length}  {tt("طلب")} <span style={{ opacity:.8,marginInlineStart:6,fontSize:11 }}>{tt("📍 موقعك مشارك أثناء الاتصال فقط")}</span>
         </div>}
         {bookingsError&&<div style={{ background:C.redLight,border:`1px solid ${C.red}44`,borderRadius:10,padding:"8px 14px",fontSize:12,color:C.red,fontWeight:700,marginTop:8 }}>{bookingsError}</div>}
       </div>
@@ -1612,6 +1630,7 @@ export default function DriverDashboard({ user, onLogout, onSwitchRole, lang: la
             <div style={{ margin:"16px 20px",background:C.card,borderRadius:"6px 24px 24px 24px",padding:32,border:`1px solid ${C.border}`,textAlign:"center" }}>
               <div style={{ fontSize:56,marginBottom:16 }}>😴</div>
               <div style={{ fontWeight:700,fontSize:18,color:C.text,marginBottom:8 }}>{tt("أنت غير متصل")}</div>
+              <div style={{ fontSize:12,color:C.textMuted,marginBottom:12,maxWidth:280,marginInline:"auto",lineHeight:1.6 }}>{tt("لا نتتبع موقعك وأنت غير متصل. يبدأ التتبع عند الضغط على «الاتصال» ويتوقف فور الخروج.")}</div>
               <button onClick={toggleOnline} style={{ background:`linear-gradient(135deg,${C.green},${C.greenDark})`,border:"none",borderRadius:14,padding:"14px 40px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:15,cursor:"pointer" }}>{tt("🟢 تفعيل الاتصال")}</button>
             </div>
           )}
